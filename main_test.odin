@@ -852,6 +852,194 @@ test_runtime_separation_pushes_overlapping_units_apart :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+test_melee_unit_damages_and_kills_enemy :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	attacker := make_shape(.Square, .Player, {100, 100}, id = 1)
+	enemy := make_shape(.Triangle, .AI, {124, 100}, id = 2)
+	enemy.hp = 25 // Dies in 2 Square hits (15 damage each).
+	enemy.attack_timer = 10 // Keep enemy from killing attacker during test.
+	append(&game.shapes, attacker, enemy)
+
+	enqueue_command(&game, .Player, .Attack_Target, []u32{1}, target_id = 2)
+	step_simulation(&game, FIXED_DT)
+	if !testing.expect_value(t, len(game.shapes), 2) {
+		return
+	}
+	testing.expect_value(t, game.shapes[1].hp, f32(10))
+	testing.expect(t, game.shapes[1].hit_flash > 0)
+	testing.expect(t, game.shapes[0].attack_timer > 0)
+
+	// Next tick is still on cooldown: no extra damage.
+	step_simulation(&game, FIXED_DT)
+	testing.expect_value(t, game.shapes[1].hp, f32(10))
+
+	// Step through cooldown (~0.8s = 48 ticks) until second strike kills enemy.
+	for _ in 0 ..< 55 {
+		step_simulation(&game, FIXED_DT)
+	}
+	if !testing.expect_value(t, len(game.shapes), 1) {
+		return
+	}
+	testing.expect_value(t, game.shapes[0].id, u32(1))
+	testing.expect_value(t, game.shapes[0].order, Unit_Order.Idle)
+	testing.expect_value(t, game.shapes[0].target_id, u32(0))
+}
+
+@(test)
+test_ranged_unit_fires_projectile_and_deals_damage :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	shooter := make_shape(.Triangle, .Player, {100, 100}, id = 1)
+	enemy := make_shape(.Circle, .AI, {200, 100}, id = 2)
+	append(&game.shapes, shooter, enemy)
+
+	enqueue_command(&game, .Player, .Attack_Target, []u32{1}, target_id = 2)
+	step_simulation(&game, FIXED_DT)
+	testing.expect_value(t, len(game.projectiles), 1)
+	testing.expect_value(t, game.shapes[1].hp, SHAPE_DEFINITIONS[.Circle].max_hp)
+
+	// Advance ~0.3s (distance 100 / speed 420 = ~0.24s) for impact.
+	for _ in 0 ..< 20 {
+		step_simulation(&game, FIXED_DT)
+	}
+	testing.expect_value(t, len(game.projectiles), 0)
+	expected_hp := SHAPE_DEFINITIONS[.Circle].max_hp - SHAPE_DEFINITIONS[.Triangle].attack_damage
+	testing.expect_value(t, game.shapes[1].hp, expected_hp)
+}
+
+@(test)
+test_move_order_ignores_enemies_while_attack_move_engages :: proc(t: ^testing.T) {
+	// Pure Move ignores nearby enemy while moving.
+	{
+		game: Game
+		init_game(&game)
+		defer delete_game(&game)
+
+		mover := make_shape(.Triangle, .Player, {100, 100}, id = 1)
+		enemy := make_shape(.Circle, .AI, {180, 100}, id = 2)
+		append(&game.shapes, mover, enemy)
+
+		enqueue_command(&game, .Player, .Move, []u32{1}, {400, 100})
+		for _ in 0 ..< 10 {
+			step_simulation(&game, FIXED_DT)
+		}
+		testing.expect_value(t, game.shapes[0].order, Unit_Order.Move)
+		testing.expect_value(t, game.shapes[0].target_id, u32(0))
+		testing.expect_value(t, len(game.projectiles), 0)
+		testing.expect_value(t, game.shapes[1].hp, SHAPE_DEFINITIONS[.Circle].max_hp)
+	}
+
+	// Attack_Move acquires enemy in aggro_range and fires.
+	{
+		game: Game
+		init_game(&game)
+		defer delete_game(&game)
+
+		attacker := make_shape(.Triangle, .Player, {100, 100}, id = 1)
+		enemy := make_shape(.Circle, .AI, {180, 100}, id = 2)
+		append(&game.shapes, attacker, enemy)
+
+		enqueue_command(&game, .Player, .Attack_Move, []u32{1}, {400, 100})
+		step_simulation(&game, FIXED_DT)
+		testing.expect_value(t, game.shapes[0].order, Unit_Order.Attack_Move)
+		testing.expect_value(t, game.shapes[0].target_id, u32(2))
+		testing.expect_value(t, len(game.projectiles), 1)
+	}
+}
+
+@(test)
+test_attack_move_resumes_to_destination_after_enemy_dies :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	attacker := make_shape(.Triangle, .Player, {100, 100}, id = 1)
+	enemy := make_shape(.Circle, .AI, {190, 100}, id = 2)
+	enemy.hp = 10 // Dies in 1 Triangle shot (12 damage).
+	append(&game.shapes, attacker, enemy)
+
+	dest := rl.Vector2{350, 100}
+	enqueue_command(&game, .Player, .Attack_Move, []u32{1}, dest)
+
+	// Run enough ticks to shoot, kill enemy, and finish marching to dest.
+	for _ in 0 ..< 160 {
+		step_simulation(&game, FIXED_DT)
+	}
+	if !testing.expect_value(t, len(game.shapes), 1) {
+		return
+	}
+	testing.expect_value(t, game.shapes[0].id, u32(1))
+	testing.expect(t, rl.Vector2Distance(game.shapes[0].pos, dest) <= ARRIVAL_EPSILON)
+	testing.expect_value(t, game.shapes[0].order, Unit_Order.Idle)
+	testing.expect(t, !game.shapes[0].is_moving)
+}
+
+@(test)
+test_dead_unit_removed_from_shapes_and_control_groups :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	a := make_shape(.Square, .Player, {50, 50}, id = 1)
+	b := make_shape(.Square, .Player, {120, 50}, id = 2)
+	a.selected = true
+	b.selected = true
+	append(&game.shapes, a, b)
+	set_control_group(&game, .One)
+	game.has_last_click = true
+
+	apply_damage(&game.shapes[0], 999)
+	remove_dead_shapes(&game)
+
+	if !testing.expect_value(t, len(game.shapes), 1) {
+		return
+	}
+	testing.expect_value(t, game.shapes[0].id, u32(2))
+	testing.expect(t, !game.has_last_click)
+	if !testing.expect_value(t, len(game.groups[.One]), 1) {
+		return
+	}
+	testing.expect_value(t, game.groups[.One][0], u32(2))
+}
+
+@(test)
+test_projectile_cleanup_when_target_dies_mid_flight :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	shooter := make_shape(.Triangle, .Player, {100, 100}, id = 1)
+	doomed := make_shape(.Circle, .AI, {220, 100}, id = 2)
+	bystander := make_shape(.Circle, .AI, {500, 100}, id = 3)
+	append(&game.shapes, shooter, doomed, bystander)
+
+	enqueue_command(&game, .Player, .Attack_Target, []u32{1}, target_id = 2)
+	step_simulation(&game, FIXED_DT)
+	if !testing.expect_value(t, len(game.projectiles), 1) {
+		return
+	}
+
+	// Kill target id=2 mid-flight so bystander id=3 shifts into index 1.
+	apply_damage(&game.shapes[1], 999)
+	remove_dead_shapes(&game)
+	if !testing.expect_value(t, len(game.shapes), 2) {
+		return
+	}
+	testing.expect_value(t, game.shapes[1].id, u32(3))
+
+	for _ in 0 ..< 30 {
+		step_simulation(&game, FIXED_DT)
+	}
+	testing.expect_value(t, len(game.projectiles), 0)
+	testing.expect_value(t, game.shapes[1].hp, SHAPE_DEFINITIONS[.Circle].max_hp)
+}
+
 release_selection :: proc(game: ^Game, start, end: rl.Vector2, now: f64) {
 	game.selection_start = start
 	game.selecting = true

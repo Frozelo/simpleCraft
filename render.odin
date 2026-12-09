@@ -4,7 +4,9 @@ import "core:fmt"
 import rl "vendor:raylib"
 
 draw :: proc(game: ^Game) {
+	draw_control_points(game)
 	draw_click_markers(game)
+	draw_bases(game)
 
 	selection: rl.Rectangle
 	if game.selecting {
@@ -85,6 +87,7 @@ draw :: proc(game: ^Game) {
 	)
 	rl.DrawText(fmt.ctprintf("Selected: %d", selected), 10, 10, 20, rl.GREEN)
 	rl.DrawText(fmt.ctprintf("PreSelected: %d", pre_selected), 10, 30, 20, rl.GRAY)
+	draw_strategy_hud(game)
 	draw_mode_hud(game)
 	draw_control_groups(game)
 	draw_notice(game)
@@ -365,7 +368,7 @@ draw_mode_hud :: proc(game: ^Game) {
 	mode_width := rl.MeasureText(mode_text, 20)
 	rl.DrawText(mode_text, screen_width - mode_width - margin, 10, 20, mode_color)
 
-	controls_text: cstring = "F1: Mode | R: Restart | A: Attack-Move | S: Stop"
+	controls_text: cstring = "F1: Mode | R: Restart | B: Base | A: Attack | S: Stop"
 	controls_width := rl.MeasureText(controls_text, 16)
 	rl.DrawText(controls_text, screen_width - controls_width - margin, 34, 16, rl.LIGHTGRAY)
 
@@ -399,4 +402,135 @@ draw_match_overlay :: proc(game: ^Game) {
 	hint_x := (screen_width - hint_width) / 2
 	hint_y := title_y + title_size + 16
 	rl.DrawText(hint, hint_x, hint_y, hint_size, rl.RAYWHITE)
+}
+
+draw_control_points :: proc(game: ^Game) {
+	for cp in game.control_points {
+		owner_color := rl.GRAY
+		switch cp.owner {
+		case .Player:
+			owner_color = TEAM_COLOR[.Player]
+		case .AI:
+			owner_color = TEAM_COLOR[.AI]
+		case .Neutral:
+			owner_color = rl.GRAY
+		}
+
+		rl.DrawCircleV(cp.pos, cp.radius, rl.Fade(owner_color, 0.12))
+		rl.DrawCircleLinesV(cp.pos, cp.radius, rl.Fade(owner_color, 0.75))
+
+		if cp.progress != 0 {
+			prog_color := TEAM_COLOR[.Player] if cp.progress > 0 else TEAM_COLOR[.AI]
+			prog_radius := cp.radius * abs(cp.progress)
+			rl.DrawCircleLinesV(cp.pos, prog_radius, rl.Fade(prog_color, 0.9))
+		}
+		rl.DrawCircleV(cp.pos, 5, owner_color)
+	}
+}
+
+draw_bases :: proc(game: ^Game) {
+	for team in Team {
+		base := game.bases[team]
+		if !base_is_alive(base) {
+			continue
+		}
+
+		rect := base_rect(base)
+		color := rl.WHITE if base.hit_flash > 0 else TEAM_COLOR[team]
+		rl.DrawRectangleRec(rect, rl.Fade(color, 0.35))
+		rl.DrawRectangleLinesEx(rect, 3, color)
+
+		inner := square_rect(base.pos, BASE_SIZE * 0.5)
+		rl.DrawRectangleRec(inner, color)
+		hq_text: cstring = "HQ"
+		hq_w := rl.MeasureText(hq_text, 16)
+		rl.DrawText(hq_text, i32(base.pos.x) - hq_w / 2, i32(base.pos.y) - 8, 16, rl.BLACK)
+
+		if team == .Player && base.selected {
+			rl.DrawRectangleLinesEx(square_rect(base.pos, BASE_SIZE + 8), 2, rl.GOLD)
+			rl.DrawLineV(base.pos, base.rally_point, rl.Fade(rl.GOLD, 0.6))
+			rl.DrawCircleLinesV(base.rally_point, 7, rl.GOLD)
+			rl.DrawCircleV(base.rally_point, 2.5, rl.GOLD)
+		}
+
+		// Base HP bar
+		ratio := clamp(base.hp / base.max_hp, 0, 1)
+		bar_w := BASE_SIZE + 12
+		bar_h: f32 = 6
+		bar_x := base.pos.x - bar_w / 2
+		bar_y := base.pos.y - BASE_SIZE / 2 - 14
+		rl.DrawRectangleRec({bar_x - 1, bar_y - 1, bar_w + 2, bar_h + 2}, {20, 20, 24, 220})
+		fill_color := rl.GREEN if ratio > 0.5 else (rl.YELLOW if ratio > 0.25 else rl.RED)
+		rl.DrawRectangleRec({bar_x, bar_y, bar_w * ratio, bar_h}, fill_color)
+	}
+}
+
+draw_strategy_hud :: proc(game: ^Game) {
+	if !has_active_bases(game) {
+		return
+	}
+
+	screen_width := rl.GetScreenWidth()
+	screen_height := rl.GetScreenHeight()
+
+	res := int(game.resources[.Player])
+	inc := int(team_income_rate(game, .Player))
+	p_pts := count_owned_points(game, .Player)
+	ai_pts := count_owned_points(game, .AI)
+	p_hp := int(game.bases[.Player].hp)
+	ai_hp := int(game.bases[.AI].hp)
+
+	top_text := fmt.ctprintf(
+		"Energy: %d (+%d/s)  |  Points: %d : %d  |  HQ: %d vs %d",
+		res,
+		inc,
+		p_pts,
+		ai_pts,
+		p_hp,
+		ai_hp,
+	)
+	top_w := rl.MeasureText(top_text, 18)
+	top_x := (screen_width - top_w) / 2
+	rl.DrawRectangleRounded({f32(top_x - 10), 6, f32(top_w + 20), 28}, 0.25, 6, {24, 24, 30, 220})
+	rl.DrawText(top_text, top_x, 11, 18, rl.RAYWHITE)
+
+	// Player Base production panel (bottom-right) when selected.
+	base := game.bases[.Player]
+	if !base_is_alive(base) || !base.selected {
+		return
+	}
+
+	panel_w: i32 = 340
+	panel_h: i32 = 76
+	panel_x := screen_width - panel_w - 12
+	panel_y := screen_height - panel_h - 12
+	rl.DrawRectangleRounded(
+		{f32(panel_x), f32(panel_y), f32(panel_w), f32(panel_h)},
+		0.15,
+		6,
+		{28, 28, 36, 235},
+	)
+	rl.DrawText("HQ  [Q] Sq 50  [W] Tr 70  [E] Ci 80  [RMB] Rally", panel_x + 10, panel_y + 8, 13, rl.GOLD)
+
+	slot_size: i32 = 28
+	slot_gap: i32 = 6
+	for i in 0 ..< MAX_BUILD_QUEUE {
+		sx := panel_x + 10 + i32(i) * (slot_size + slot_gap)
+		sy := panel_y + 28
+		rl.DrawRectangle(sx, sy, slot_size, slot_size, {45, 45, 56, 255})
+		if i < len(base.queue) {
+			center := rl.Vector2{f32(sx + slot_size / 2), f32(sy + slot_size / 2)}
+			draw_shape_icon(center, base.queue[i], 14, TEAM_COLOR[.Player])
+		}
+	}
+
+	if len(base.queue) > 0 {
+		total_time := SHAPE_DEFINITIONS[base.queue[0]].build_time
+		progress := clamp(1.0 - base.build_timer / total_time, 0, 1)
+		bar_x := f32(panel_x + 10)
+		bar_y := f32(panel_y + 62)
+		bar_w := f32(panel_w - 20)
+		rl.DrawRectangleRec({bar_x, bar_y, bar_w, 6}, {45, 45, 56, 255})
+		rl.DrawRectangleRec({bar_x, bar_y, bar_w * progress, 6}, rl.GREEN)
+	}
 }

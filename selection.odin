@@ -20,11 +20,18 @@ select_clicked_shape :: proc(game: ^Game, position: rl.Vector2, now: f64, add_mo
 	index := shape_at(game, position)
 	if index < 0 {
 		if !add_mode {
+			if base_contains_point(game.bases[.Player], position) {
+				select_player_base(game)
+				return
+			}
 			clear_selection(game)
+			game.bases[.Player].selected = false
 			game.has_last_click = false
 		}
 		return
 	}
+
+	game.bases[.Player].selected = false
 
 	shape := game.shapes[index]
 	is_double_click :=
@@ -104,6 +111,7 @@ select_control_group :: proc(game: ^Game, group: Control_Group) {
 	for &shape in game.shapes {
 		shape.selected = shape.team == .Player && id_list_contains(members, shape.id)
 	}
+	game.bases[.Player].selected = false
 	game.has_last_click = false
 }
 
@@ -145,11 +153,15 @@ id_list_contains :: proc(ids: []u32, id: u32) -> bool {
 }
 
 select_shapes :: proc(game: ^Game, rect: rl.Rectangle, additive: bool) {
+	if !additive {
+		game.bases[.Player].selected = false
+	}
 	for &shape in game.shapes {
 		hit := shape.team == .Player && shape_intersects_rect(shape, rect)
 		if additive {
 			if hit {
 				shape.selected = true
+				game.bases[.Player].selected = false
 			}
 		} else {
 			shape.selected = hit
@@ -201,4 +213,14 @@ has_selected_player_units :: proc(game: ^Game) -> bool {
 		}
 	}
 	return false
+}
+
+select_player_base :: proc(game: ^Game) {
+	if !base_is_alive(game.bases[.Player]) {
+		return
+	}
+	clear_selection(game)
+	game.bases[.Player].selected = true
+	game.has_last_click = false
+	game.attack_move_targeting = false
 }

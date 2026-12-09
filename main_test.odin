@@ -1185,6 +1185,160 @@ test_sandbox_mode_does_not_end_match :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(game.click_markers), 0)
 }
 
+@(test)
+test_control_point_capture_and_contested_freeze :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	append(&game.control_points, Control_Point{pos = {300, 300}, radius = CONTROL_POINT_RADIUS})
+	append(&game.shapes, make_shape(.Square, .Player, {300, 300}, id = 1))
+
+	// 2 seconds of Player presence advances progress to +0.5 (still Neutral).
+	update_control_points(&game, 2.0)
+	testing.expect(t, abs(game.control_points[0].progress - 0.5) < 0.001)
+	testing.expect_value(t, game.control_points[0].owner, Control_Owner.Neutral)
+
+	// Another 2 seconds completes capture to Player.
+	update_control_points(&game, 2.0)
+	testing.expect_value(t, game.control_points[0].progress, f32(1.0))
+	testing.expect_value(t, game.control_points[0].owner, Control_Owner.Player)
+
+	// Contested (Player + AI inside) freezes progress.
+	append(&game.shapes, make_shape(.Circle, .AI, {310, 300}, id = 2))
+	update_control_points(&game, 3.0)
+	testing.expect_value(t, game.control_points[0].progress, f32(1.0))
+	testing.expect_value(t, game.control_points[0].owner, Control_Owner.Player)
+
+	// Remove Player: AI neutralizes after 4s and captures after 8s.
+	game.shapes[0].hp = 0
+	update_control_points(&game, 4.0)
+	testing.expect_value(t, game.control_points[0].progress, f32(0.0))
+	testing.expect_value(t, game.control_points[0].owner, Control_Owner.Neutral)
+	update_control_points(&game, 4.0)
+	testing.expect_value(t, game.control_points[0].progress, f32(-1.0))
+	testing.expect_value(t, game.control_points[0].owner, Control_Owner.AI)
+}
+
+@(test)
+test_economy_income_scales_with_owned_points :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	init_base(&game, .Player, {100, 360}, {220, 360})
+	init_base(&game, .AI, {1180, 360}, {1060, 360})
+	append(&game.control_points, Control_Point{pos = {640, 200}, radius = CONTROL_POINT_RADIUS, owner = .Player})
+	append(&game.control_points, Control_Point{pos = {640, 360}, radius = CONTROL_POINT_RADIUS, owner = .Player})
+	append(&game.control_points, Control_Point{pos = {640, 520}, radius = CONTROL_POINT_RADIUS, owner = .Neutral})
+
+	update_economy(&game, 2.0)
+	expected_player := (BASE_INCOME_PER_SEC + 2 * POINT_INCOME_PER_SEC) * 2.0
+	expected_ai := BASE_INCOME_PER_SEC * 2.0
+	testing.expect(t, abs(game.resources[.Player] - expected_player) < 0.001)
+	testing.expect(t, abs(game.resources[.AI] - expected_ai) < 0.001)
+}
+
+@(test)
+test_train_unit_deducts_cost_queues_and_spawns_to_rally :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	rally := rl.Vector2{320, 360}
+	init_base(&game, .Player, {100, 360}, rally)
+	game.resources[.Player] = 100
+
+	enqueue_base_command(&game, .Player, .Train_Unit, shape_type = .Square)
+	step_simulation(&game, FIXED_DT)
+	testing.expect(t, game.resources[.Player] < 51) // 100 - 50 + 1 tick of income
+	testing.expect_value(t, len(game.bases[.Player].queue), 1)
+	testing.expect_value(t, len(game.shapes), 0)
+
+	// Step through Square build time (2.5s = 150 ticks) + a few movement ticks.
+	for _ in 0 ..< 160 {
+		step_simulation(&game, FIXED_DT)
+	}
+	testing.expect_value(t, len(game.bases[.Player].queue), 0)
+	if !testing.expect_value(t, len(game.shapes), 1) {
+		return
+	}
+	testing.expect_value(t, game.shapes[0].shape_type, Shape_Type.Square)
+	testing.expect_value(t, game.shapes[0].team, Team.Player)
+	testing.expect_value(t, game.shapes[0].order, Unit_Order.Attack_Move)
+	testing.expect_value(t, game.shapes[0].order_target, rally)
+}
+
+@(test)
+test_train_unit_rejected_when_insufficient_resources_or_queue_full :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	init_base(&game, .Player, {100, 360}, {220, 360})
+	game.resources[.Player] = 20
+	testing.expect(t, !queue_unit_training(&game, .Player, .Square))
+	testing.expect_value(t, len(game.bases[.Player].queue), 0)
+
+	game.resources[.Player] = 1000
+	for _ in 0 ..< MAX_BUILD_QUEUE {
+		testing.expect(t, queue_unit_training(&game, .Player, .Square))
+	}
+	testing.expect_value(t, len(game.bases[.Player].queue), MAX_BUILD_QUEUE)
+	testing.expect(t, !queue_unit_training(&game, .Player, .Square))
+}
+
+@(test)
+test_destroying_enemy_base_triggers_victory :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	game.mode = .Match
+	game.match_state = .Playing
+	init_base(&game, .Player, {100, 360}, {200, 360})
+	init_base(&game, .AI, {500, 360}, {400, 360})
+	game.bases[.AI].hp = 20 // Dies in 2 Square melee hits (15 dmg each).
+
+	append(&game.shapes, make_shape(.Square, .Player, {450, 360}, id = 1))
+	enqueue_command(&game, .Player, .Attack_Base, []u32{1})
+
+	for _ in 0 ..< 70 {
+		step_simulation(&game, FIXED_DT)
+		if game.match_state == .Victory {
+			break
+		}
+	}
+	testing.expect_value(t, game.bases[.AI].hp, f32(0))
+	testing.expect_value(t, game.match_state, Match_State.Victory)
+}
+
+@(test)
+test_strategic_ai_trains_units_and_targets_points :: proc(t: ^testing.T) {
+	game: Game
+	reset_match(&game)
+	defer delete_game(&game)
+
+	// Trigger one AI think cycle.
+	update_ai(&game, AI_THINK_INTERVAL)
+
+	has_train := false
+	has_attack_move := false
+	for cmd in game.commands {
+		testing.expect_value(t, cmd.team, Team.AI)
+		if cmd.kind == .Train_Unit {
+			has_train = true
+		}
+		if cmd.kind == .Attack_Move {
+			has_attack_move = true
+			// Should target one of the neutral control points (x == 640).
+			testing.expect_value(t, cmd.target.x, f32(640))
+		}
+	}
+	testing.expect(t, has_train)
+	testing.expect(t, has_attack_move)
+}
+
 release_selection :: proc(game: ^Game, start, end: rl.Vector2, now: f64) {
 	game.selection_start = start
 	game.selecting = true

@@ -61,6 +61,20 @@ collect_input :: proc(game: ^Game) {
 	if rl.IsKeyPressed(.ESCAPE) {
 		game.attack_move_targeting = false
 	}
+	if rl.IsKeyPressed(.B) && base_is_alive(game.bases[.Player]) {
+		select_player_base(game)
+	}
+	if game.bases[.Player].selected && base_is_alive(game.bases[.Player]) {
+		if rl.IsKeyPressed(.Q) {
+			enqueue_base_command(game, .Player, .Train_Unit, shape_type = .Square)
+		}
+		if rl.IsKeyPressed(.W) {
+			enqueue_base_command(game, .Player, .Train_Unit, shape_type = .Triangle)
+		}
+		if rl.IsKeyPressed(.E) {
+			enqueue_base_command(game, .Player, .Train_Unit, shape_type = .Circle)
+		}
+	}
 	if rl.IsKeyPressed(.S) && has_selected_player_units(game) {
 		game.attack_move_targeting = false
 		enqueue_selected_command(game, .Stop)
@@ -76,6 +90,8 @@ collect_input :: proc(game: ^Game) {
 			enemy_idx := enemy_at(game, mouse, .Player)
 			if enemy_idx >= 0 {
 				enqueue_selected_command(game, .Attack_Target, target_id = game.shapes[enemy_idx].id)
+			} else if base_contains_point(game.bases[.AI], mouse) {
+				enqueue_selected_command(game, .Attack_Base)
 			} else {
 				enqueue_selected_command(game, .Attack_Move, target = mouse)
 			}
@@ -95,11 +111,17 @@ collect_input :: proc(game: ^Game) {
 
 	if rl.IsMouseButtonPressed(.RIGHT) {
 		game.attack_move_targeting = false
-		if has_selected_player_units(game) {
-			mouse := rl.GetMousePosition()
+		mouse := rl.GetMousePosition()
+		if game.bases[.Player].selected && base_is_alive(game.bases[.Player]) {
+			enqueue_base_command(game, .Player, .Set_Rally, target = mouse)
+			add_click_marker(game, mouse, .Move)
+		} else if has_selected_player_units(game) {
 			enemy_idx := enemy_at(game, mouse, .Player)
 			if enemy_idx >= 0 {
 				enqueue_selected_command(game, .Attack_Target, target_id = game.shapes[enemy_idx].id)
+				add_click_marker(game, mouse, .Attack)
+			} else if base_contains_point(game.bases[.AI], mouse) {
+				enqueue_selected_command(game, .Attack_Base)
 				add_click_marker(game, mouse, .Attack)
 			} else {
 				enqueue_selected_command(game, .Move, target = mouse)

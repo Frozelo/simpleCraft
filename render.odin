@@ -4,6 +4,8 @@ import "core:fmt"
 import rl "vendor:raylib"
 
 draw :: proc(game: ^Game) {
+	draw_click_markers(game)
+
 	selection: rl.Rectangle
 	if game.selecting {
 		selection = selection_rect(game.selection_start, rl.GetMousePosition())
@@ -83,8 +85,10 @@ draw :: proc(game: ^Game) {
 	)
 	rl.DrawText(fmt.ctprintf("Selected: %d", selected), 10, 10, 20, rl.GREEN)
 	rl.DrawText(fmt.ctprintf("PreSelected: %d", pre_selected), 10, 30, 20, rl.GRAY)
+	draw_mode_hud(game)
 	draw_control_groups(game)
 	draw_notice(game)
+	draw_match_overlay(game)
 }
 
 dominant_shape_type :: proc(game: ^Game, ids: []u32) -> (shape_type: Shape_Type, ok: bool) {
@@ -338,4 +342,61 @@ draw_attack_cursor :: proc(pos: rl.Vector2) {
 	rl.DrawCircleLinesV(pos, 7, rl.RED)
 	rl.DrawLineV({pos.x - arm, pos.y}, {pos.x + arm, pos.y}, rl.RED)
 	rl.DrawLineV({pos.x, pos.y - arm}, {pos.x, pos.y + arm}, rl.RED)
+}
+
+draw_click_markers :: proc(game: ^Game) {
+	for marker in game.click_markers {
+		if marker.remaining <= 0 {
+			continue
+		}
+		progress := clamp(marker.remaining / CLICK_MARKER_DURATION, 0, 1)
+		radius := 4 + (CLICK_MARKER_MAX_RADIUS - 4) * progress
+		color := rl.GREEN if marker.kind == .Move else rl.RED
+		rl.DrawCircleLinesV(marker.pos, radius, rl.Fade(color, progress))
+	}
+}
+
+draw_mode_hud :: proc(game: ^Game) {
+	screen_width := rl.GetScreenWidth()
+	margin: i32 = 12
+
+	mode_text: cstring = "Mode: MATCH" if game.mode == .Match else "Mode: SANDBOX"
+	mode_color := rl.GOLD if game.mode == .Match else rl.SKYBLUE
+	mode_width := rl.MeasureText(mode_text, 20)
+	rl.DrawText(mode_text, screen_width - mode_width - margin, 10, 20, mode_color)
+
+	controls_text: cstring = "F1: Mode | R: Restart | A: Attack-Move | S: Stop"
+	controls_width := rl.MeasureText(controls_text, 16)
+	rl.DrawText(controls_text, screen_width - controls_width - margin, 34, 16, rl.LIGHTGRAY)
+
+	if game.mode == .Sandbox {
+		spawn_text: cstring = "Spawn: F2 Square | F3 Circle (AI) | F4 Triangle | Backspace: Del"
+		spawn_width := rl.MeasureText(spawn_text, 14)
+		rl.DrawText(spawn_text, screen_width - spawn_width - margin, 54, 14, rl.GRAY)
+	}
+}
+
+draw_match_overlay :: proc(game: ^Game) {
+	if game.mode != .Match || game.match_state == .Playing {
+		return
+	}
+
+	screen_width := rl.GetScreenWidth()
+	screen_height := rl.GetScreenHeight()
+	rl.DrawRectangle(0, 0, screen_width, screen_height, {0, 0, 0, 150})
+
+	title: cstring = "VICTORY" if game.match_state == .Victory else "DEFEAT"
+	title_color := rl.GREEN if game.match_state == .Victory else rl.RED
+	title_size: i32 = 56
+	title_width := rl.MeasureText(title, title_size)
+	title_x := (screen_width - title_width) / 2
+	title_y := screen_height / 2 - title_size
+	rl.DrawText(title, title_x, title_y, title_size, title_color)
+
+	hint: cstring = "Press R to Restart  |  F1 for Sandbox"
+	hint_size: i32 = 22
+	hint_width := rl.MeasureText(hint, hint_size)
+	hint_x := (screen_width - hint_width) / 2
+	hint_y := title_y + title_size + 16
+	rl.DrawText(hint, hint_x, hint_y, hint_size, rl.RAYWHITE)
 }

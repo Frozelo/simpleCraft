@@ -5,7 +5,7 @@ import rl "vendor:raylib"
 
 main :: proc() {
 	game: Game
-	init_game(&game)
+	reset_match(&game)
 	defer delete_game(&game)
 	run(&game)
 }
@@ -34,19 +34,36 @@ run :: proc(game: ^Game) {
 }
 
 collect_input :: proc(game: ^Game) {
-	for shape_type in Shape_Type {
-		definition := SHAPE_DEFINITIONS[shape_type]
-		if definition.spawn_key != .KEY_NULL && rl.IsKeyPressed(definition.spawn_key) {
-			add_shape(game, shape_type, rl.GetMousePosition())
-		}
+	if rl.IsKeyPressed(.F1) {
+		toggle_game_mode(game)
+	}
+	if rl.IsKeyPressed(.R) {
+		reset_match(game)
+		return
+	}
+	if game.mode == .Match && game.match_state != .Playing {
+		return
 	}
 
-	if rl.IsKeyPressed(.BACKSPACE) {
-		delete_selected_shapes(game)
+	if game.mode == .Sandbox {
+		for shape_type in Shape_Type {
+			definition := SHAPE_DEFINITIONS[shape_type]
+			if definition.spawn_key != .KEY_NULL && rl.IsKeyPressed(definition.spawn_key) {
+				add_shape(game, shape_type, rl.GetMousePosition())
+			}
+		}
+
+		if rl.IsKeyPressed(.BACKSPACE) {
+			delete_selected_shapes(game)
+		}
 	}
 
 	if rl.IsKeyPressed(.ESCAPE) {
 		game.attack_move_targeting = false
+	}
+	if rl.IsKeyPressed(.S) && has_selected_player_units(game) {
+		game.attack_move_targeting = false
+		enqueue_selected_command(game, .Stop)
 	}
 	if rl.IsKeyPressed(.A) && has_selected_player_units(game) {
 		game.attack_move_targeting = true
@@ -62,6 +79,7 @@ collect_input :: proc(game: ^Game) {
 			} else {
 				enqueue_selected_command(game, .Attack_Move, target = mouse)
 			}
+			add_click_marker(game, mouse, .Attack)
 			game.attack_move_targeting = false
 		} else {
 			game.selecting = true
@@ -77,12 +95,16 @@ collect_input :: proc(game: ^Game) {
 
 	if rl.IsMouseButtonPressed(.RIGHT) {
 		game.attack_move_targeting = false
-		mouse := rl.GetMousePosition()
-		enemy_idx := enemy_at(game, mouse, .Player)
-		if enemy_idx >= 0 {
-			enqueue_selected_command(game, .Attack_Target, target_id = game.shapes[enemy_idx].id)
-		} else {
-			enqueue_selected_command(game, .Move, target = mouse)
+		if has_selected_player_units(game) {
+			mouse := rl.GetMousePosition()
+			enemy_idx := enemy_at(game, mouse, .Player)
+			if enemy_idx >= 0 {
+				enqueue_selected_command(game, .Attack_Target, target_id = game.shapes[enemy_idx].id)
+				add_click_marker(game, mouse, .Attack)
+			} else {
+				enqueue_selected_command(game, .Move, target = mouse)
+				add_click_marker(game, mouse, .Move)
+			}
 		}
 	}
 

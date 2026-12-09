@@ -31,6 +31,9 @@ step_simulation :: proc(game: ^Game, dt: f32) {
 		return
 	}
 
+	update_control_points(game, dt)
+	update_economy(game, dt)
+	update_bases(game, dt)
 	update_ai(game, dt)
 	process_commands(game)
 	update_combat_targets(game)
@@ -184,6 +187,7 @@ issue_move_to_indices :: proc(game: ^Game, indices: []int, click: rl.Vector2) {
 		shape.is_moving = shape.pos != shape.target
 		shape.order = .Move if shape.is_moving else .Idle
 		shape.order_target = shape.target
+		shape.target_kind = .None
 		shape.target_id = 0
 	}
 }
@@ -303,5 +307,30 @@ apply_separation :: proc(game: ^Game, dt: f32) {
 		}
 		game.shapes[i].pos.x += p.x
 		game.shapes[i].pos.y += p.y
+	}
+
+	// Keep units outside active Base footprints.
+	for team in Team {
+		base := game.bases[team]
+		if !base_is_alive(base) {
+			continue
+		}
+		for &shape in game.shapes {
+			min_dist := BASE_SIZE * 0.5 + SHAPE_DEFINITIONS[shape.shape_type].size * 0.5 + SEPARATION_GAP
+			dx := shape.pos.x - base.pos.x
+			dy := shape.pos.y - base.pos.y
+			dist_sq := dx * dx + dy * dy
+			if dist_sq >= min_dist * min_dist {
+				continue
+			}
+			if dist_sq < 1e-8 {
+				shape.pos.x += min_dist
+			} else {
+				dist := math.sqrt(dist_sq)
+				push := min_dist - dist
+				shape.pos.x += dx / dist * push
+				shape.pos.y += dy / dist * push
+			}
+		}
 	}
 }

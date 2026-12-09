@@ -2,6 +2,8 @@ package game
 
 import rl "vendor:raylib"
 
+AI_BUILD_CYCLE := [5]Shape_Type{.Circle, .Triangle, .Square, .Triangle, .Circle}
+
 update_ai :: proc(game: ^Game, dt: f32) {
 	if game.mode != .Match || game.match_state != .Playing || dt <= 0 {
 		return
@@ -13,12 +15,27 @@ update_ai :: proc(game: ^Game, dt: f32) {
 	}
 	game.ai_think_timer = AI_THINK_INTERVAL
 
+	// Macro: queue units at AI base when affordable.
+	ai_base := game.bases[.AI]
+	if base_is_alive(ai_base) && len(ai_base.queue) < 2 {
+		next_type := AI_BUILD_CYCLE[game.ai_train_cursor % len(AI_BUILD_CYCLE)]
+		if game.resources[.AI] >= f32(SHAPE_DEFINITIONS[next_type].cost) {
+			enqueue_base_command(game, .AI, .Train_Unit, shape_type = next_type)
+			game.ai_train_cursor += 1
+		}
+	}
+
 	idle_ids: [dynamic]u32
 	defer delete(idle_ids)
 
+	total_ai_units := 0
 	centroid := rl.Vector2{}
 	for shape in game.shapes {
-		if shape.team != .AI || shape.hp <= 0 || shape.order != .Idle || shape.target_id != 0 {
+		if shape.team != .AI || shape.hp <= 0 {
+			continue
+		}
+		total_ai_units += 1
+		if shape.order != .Idle || shape.target_kind != .None {
 			continue
 		}
 		append(&idle_ids, shape.id)
@@ -32,6 +49,40 @@ update_ai :: proc(game: ^Game, dt: f32) {
 	centroid.x /= f32(len(idle_ids))
 	centroid.y /= f32(len(idle_ids))
 
+	// Strategic mode: contest control points, then push Player Base with a strike force.
+	if len(game.control_points) > 0 {
+		ai_points := count_owned_points(game, .AI)
+		should_push_base :=
+			base_is_alive(game.bases[.Player]) &&
+			(total_ai_units >= 6 || ai_points >= 2 || ai_points == len(game.control_points))
+		if should_push_base {
+			enqueue_command(game, .AI, .Attack_Move, idle_ids[:], target = game.bases[.Player].pos)
+			return
+		}
+
+		best_cp_pos: rl.Vector2
+		found_cp := false
+		best_dist_sq: f32 = 0
+		for cp in game.control_points {
+			if cp.owner == .AI {
+				continue
+			}
+			dx := cp.pos.x - centroid.x
+			dy := cp.pos.y - centroid.y
+			dist_sq := dx * dx + dy * dy
+			if !found_cp || dist_sq < best_dist_sq {
+				found_cp = true
+				best_dist_sq = dist_sq
+				best_cp_pos = cp.pos
+			}
+		}
+		if found_cp {
+			enqueue_command(game, .AI, .Attack_Move, idle_ids[:], target = best_cp_pos)
+			return
+		}
+	}
+
+	// Fallback / pure skirmish: attack-move toward nearest Player unit or Base.
 	target_pos: rl.Vector2
 	found_target := false
 	best_dist_sq: f32 = 0
@@ -47,6 +98,10 @@ update_ai :: proc(game: ^Game, dt: f32) {
 			best_dist_sq = dist_sq
 			target_pos = shape.pos
 		}
+	}
+	if !found_target && base_is_alive(game.bases[.Player]) {
+		found_target = true
+		target_pos = game.bases[.Player].pos
 	}
 	if !found_target {
 		return

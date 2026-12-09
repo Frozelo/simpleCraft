@@ -63,6 +63,7 @@ update_combat_targets :: proc(game: ^Game) {
 
 		// Pure Move ignores enemies until arrival, then transitions to Idle to defend itself.
 		if shape.order == .Move {
+			shape.target_kind = .None
 			shape.target_id = 0
 			if !shape.is_moving {
 				shape.order = .Idle
@@ -71,29 +72,64 @@ update_combat_targets :: proc(game: ^Game) {
 		}
 
 		def := SHAPE_DEFINITIONS[shape.shape_type]
+		foe_team := enemy_team(shape.team)
 
-		// Validate existing target reference by ID.
-		if shape.target_id != 0 {
+		// Validate existing target reference.
+		switch shape.target_kind {
+		case .Unit:
 			target_idx, ok := find_shape_index_by_id(game, shape.target_id)
 			if !ok || game.shapes[target_idx].team == shape.team {
+				shape.target_kind = .None
 				shape.target_id = 0
 			} else if shape.order != .Attack_Target {
 				dx := game.shapes[target_idx].pos.x - shape.pos.x
 				dy := game.shapes[target_idx].pos.y - shape.pos.y
 				if dx * dx + dy * dy > def.aggro_range * def.aggro_range {
+					shape.target_kind = .None
 					shape.target_id = 0
+				}
+			}
+		case .Base:
+			foe_base := game.bases[foe_team]
+			if !base_is_alive(foe_base) {
+				shape.target_kind = .None
+				shape.target_id = 0
+			} else if shape.order != .Attack_Target {
+				aggro_base := def.aggro_range + BASE_SIZE * 0.5
+				dx := foe_base.pos.x - shape.pos.x
+				dy := foe_base.pos.y - shape.pos.y
+				if dx * dx + dy * dy > aggro_base * aggro_base {
+					shape.target_kind = .None
+				} else if enemy_id, found := find_nearest_enemy_in_range(game, i, def.aggro_range); found {
+					// Prioritize nearby enemy units over enemy buildings unless explicitly ordered.
+					shape.target_kind = .Unit
+					shape.target_id = enemy_id
+				}
+			}
+		case .None:
+			shape.target_id = 0
+		}
+
+		// Auto-acquire nearest enemy unit (or enemy base) inside aggro range.
+		if shape.target_kind == .None && (shape.order == .Idle || shape.order == .Attack_Move) {
+			if enemy_id, found := find_nearest_enemy_in_range(game, i, def.aggro_range); found {
+				shape.target_kind = .Unit
+				shape.target_id = enemy_id
+			} else {
+				foe_base := game.bases[foe_team]
+				if base_is_alive(foe_base) {
+					aggro_base := def.aggro_range + BASE_SIZE * 0.5
+					dx := foe_base.pos.x - shape.pos.x
+					dy := foe_base.pos.y - shape.pos.y
+					if dx * dx + dy * dy <= aggro_base * aggro_base {
+						shape.target_kind = .Base
+						shape.target_id = 0
+					}
 				}
 			}
 		}
 
-		// Auto-acquire nearest enemy inside aggro range for Idle and Attack_Move.
-		if shape.target_id == 0 && (shape.order == .Idle || shape.order == .Attack_Move) {
-			if enemy_id, found := find_nearest_enemy_in_range(game, i, def.aggro_range); found {
-				shape.target_id = enemy_id
-			}
-		}
-
-		if shape.target_id != 0 {
+		if shape.target_kind == .Unit {
 			target_idx, ok := find_shape_index_by_id(game, shape.target_id)
 			if ok {
 				target := game.shapes[target_idx]
@@ -106,7 +142,21 @@ update_combat_targets :: proc(game: ^Game) {
 				}
 				continue
 			}
+			shape.target_kind = .None
 			shape.target_id = 0
+		} else if shape.target_kind == .Base {
+			foe_base := game.bases[foe_team]
+			if base_is_alive(foe_base) {
+				if in_attack_range_of_base(shape^, foe_base) {
+					shape.target = shape.pos
+					shape.is_moving = false
+				} else {
+					shape.target = foe_base.pos
+					shape.is_moving = true
+				}
+				continue
+			}
+			shape.target_kind = .None
 		}
 
 		switch shape.order {
@@ -150,35 +200,65 @@ update_attacks :: proc(game: ^Game, dt: f32) {
 		if shape.hit_flash > 0 {
 			shape.hit_flash = max(0, shape.hit_flash - dt)
 		}
-		if shape.hp <= 0 || shape.target_id == 0 || shape.attack_timer > 0 {
-			continue
-		}
-
-		target_idx, ok := find_shape_index_by_id(game, shape.target_id)
-		if !ok || game.shapes[target_idx].team == shape.team {
-			continue
-		}
-		if !in_attack_range(shape^, game.shapes[target_idx]) {
+		if shape.hp <= 0 || shape.target_kind == .None || shape.attack_timer > 0 {
 			continue
 		}
 
 		def := SHAPE_DEFINITIONS[shape.shape_type]
-		shape.attack_timer = def.attack_cooldown
-		if def.projectile_speed <= 0 {
-			apply_damage(&game.shapes[target_idx], def.attack_damage)
-		} else {
-			append(
-				&game.projectiles,
-				Projectile {
-					team = shape.team,
-					pos = shape.pos,
-					target_id = shape.target_id,
-					last_target_pos = game.shapes[target_idx].pos,
-					speed = def.projectile_speed,
-					damage = def.attack_damage,
-					alive = true,
-				},
-			)
+		switch shape.target_kind {
+		case .Unit:
+			target_idx, ok := find_shape_index_by_id(game, shape.target_id)
+			if !ok || game.shapes[target_idx].team == shape.team {
+				continue
+			}
+			if !in_attack_range(shape^, game.shapes[target_idx]) {
+				continue
+			}
+
+			shape.attack_timer = def.attack_cooldown
+			if def.projectile_speed <= 0 {
+				apply_damage(&game.shapes[target_idx], def.attack_damage)
+			} else {
+				append(
+					&game.projectiles,
+					Projectile {
+						team = shape.team,
+						pos = shape.pos,
+						target_kind = .Unit,
+						target_id = shape.target_id,
+						last_target_pos = game.shapes[target_idx].pos,
+						speed = def.projectile_speed,
+						damage = def.attack_damage,
+						alive = true,
+					},
+				)
+			}
+		case .Base:
+			foe_team := enemy_team(shape.team)
+			foe_base := &game.bases[foe_team]
+			if !in_attack_range_of_base(shape^, foe_base^) {
+				continue
+			}
+
+			shape.attack_timer = def.attack_cooldown
+			if def.projectile_speed <= 0 {
+				apply_base_damage(foe_base, def.attack_damage)
+			} else {
+				append(
+					&game.projectiles,
+					Projectile {
+						team = shape.team,
+						pos = shape.pos,
+						target_kind = .Base,
+						target_base = foe_team,
+						last_target_pos = foe_base.pos,
+						speed = def.projectile_speed,
+						damage = def.attack_damage,
+						alive = true,
+					},
+				)
+			}
+		case .None:
 		}
 	}
 }
@@ -193,10 +273,23 @@ advance_projectiles :: proc(game: ^Game, dt: f32) {
 			continue
 		}
 
-		target_idx, has_target := find_shape_index_by_id(game, proj.target_id)
-		valid_enemy := has_target && game.shapes[target_idx].team != proj.team
-		if valid_enemy {
-			proj.last_target_pos = game.shapes[target_idx].pos
+		target_idx := -1
+		valid_unit := false
+		valid_base := false
+
+		if proj.target_kind == .Base {
+			foe_base := game.bases[proj.target_base]
+			if base_is_alive(foe_base) && proj.target_base != proj.team {
+				valid_base = true
+				proj.last_target_pos = foe_base.pos
+			}
+		} else {
+			idx, has_target := find_shape_index_by_id(game, proj.target_id)
+			if has_target && game.shapes[idx].team != proj.team {
+				target_idx = idx
+				valid_unit = true
+				proj.last_target_pos = game.shapes[idx].pos
+			}
 		}
 
 		step := proj.speed * dt
@@ -205,7 +298,9 @@ advance_projectiles :: proc(game: ^Game, dt: f32) {
 		distance := rl.Vector2Distance(proj.pos, proj.last_target_pos)
 		if distance <= step {
 			proj.pos = proj.last_target_pos
-			if valid_enemy {
+			if valid_base {
+				apply_base_damage(&game.bases[proj.target_base], proj.damage)
+			} else if valid_unit {
 				apply_damage(&game.shapes[target_idx], proj.damage)
 			}
 			proj.alive = false

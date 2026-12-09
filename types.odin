@@ -30,6 +30,14 @@ HP_BAR_OFFSET_Y :: f32(6.0)
 AI_THINK_INTERVAL :: f32(0.25)
 CLICK_MARKER_DURATION :: f32(0.35)
 CLICK_MARKER_MAX_RADIUS :: f32(18.0)
+BASE_SIZE :: f32(64)
+BASE_MAX_HP :: f32(800)
+MAX_BUILD_QUEUE :: 5
+CONTROL_POINT_RADIUS :: f32(55)
+CAPTURE_RATE :: f32(0.25)
+BASE_INCOME_PER_SEC :: f32(4.0)
+POINT_INCOME_PER_SEC :: f32(6.0)
+STARTING_RESOURCES :: f32(120.0)
 CONTROL_GROUP_HUD_KEY_FONT :: 16
 CONTROL_GROUP_HUD_COUNT_FONT :: 14
 CONTROL_GROUP_HUD_MARGIN :: 10
@@ -80,6 +88,15 @@ Command_Kind :: enum u8 {
 	Stop,
 	Attack_Move,
 	Attack_Target,
+	Attack_Base,
+	Train_Unit,
+	Set_Rally,
+}
+
+Target_Kind :: enum u8 {
+	None,
+	Unit,
+	Base,
 }
 
 Unit_Order :: enum u8 {
@@ -87,6 +104,32 @@ Unit_Order :: enum u8 {
 	Move,
 	Attack_Move,
 	Attack_Target,
+}
+
+Control_Owner :: enum u8 {
+	Neutral,
+	Player,
+	AI,
+}
+
+Base :: struct {
+	active:      bool,
+	team:        Team,
+	pos:         rl.Vector2,
+	hp:          f32,
+	max_hp:      f32,
+	rally_point: rl.Vector2,
+	queue:       [dynamic]Shape_Type,
+	build_timer: f32,
+	selected:    bool,
+	hit_flash:   f32,
+}
+
+Control_Point :: struct {
+	pos:      rl.Vector2,
+	radius:   f32,
+	owner:    Control_Owner,
+	progress: f32, // [-1.0 .. +1.0]: -1 = AI, 0 = Neutral, +1 = Player
 }
 
 Game_Mode :: enum u8 {
@@ -114,7 +157,9 @@ Click_Marker :: struct {
 Projectile :: struct {
 	team:            Team,
 	pos:             rl.Vector2,
+	target_kind:     Target_Kind,
 	target_id:       u32,
+	target_base:     Team,
 	last_target_pos: rl.Vector2,
 	speed:           f32,
 	damage:          f32,
@@ -128,6 +173,7 @@ Command :: struct {
 	unit_count: int,
 	target:     rl.Vector2,
 	target_id:  u32,
+	shape_type: Shape_Type,
 }
 
 CONTROL_GROUP_KEYS := [Control_Group]rl.KeyboardKey {
@@ -191,6 +237,8 @@ Shape_Definition :: struct {
 	aggro_range:      f32,
 	attack_cooldown:  f32,
 	projectile_speed: f32, // 0 => instant melee hit
+	cost:             int,
+	build_time:       f32,
 	default_team:     Team,
 	spawn_key:        rl.KeyboardKey,
 }
@@ -212,6 +260,8 @@ SHAPE_DEFINITIONS := [Shape_Type]Shape_Definition {
 		aggro_range = 140,
 		attack_cooldown = 0.8,
 		projectile_speed = 0,
+		cost = 50,
+		build_time = 2.5,
 		default_team = .Player,
 		spawn_key = .F2,
 	},
@@ -226,6 +276,8 @@ SHAPE_DEFINITIONS := [Shape_Type]Shape_Definition {
 		aggro_range = 140,
 		attack_cooldown = 1.1,
 		projectile_speed = 0,
+		cost = 80,
+		build_time = 4.0,
 		default_team = .AI,
 		spawn_key = .F3,
 	},
@@ -240,6 +292,8 @@ SHAPE_DEFINITIONS := [Shape_Type]Shape_Definition {
 		aggro_range = 190,
 		attack_cooldown = 1.0,
 		projectile_speed = 420,
+		cost = 70,
+		build_time = 3.5,
 		default_team = .Player,
 		spawn_key = .F4,
 	},
@@ -257,6 +311,7 @@ Shape :: struct {
 	attack_timer: f32,
 	order:        Unit_Order,
 	order_target: rl.Vector2,
+	target_kind:  Target_Kind,
 	target_id:    u32,
 	hit_flash:    f32,
 }
@@ -265,6 +320,9 @@ Game :: struct {
 	shapes:                 [dynamic]Shape,
 	projectiles:            [dynamic]Projectile,
 	click_markers:          [dynamic]Click_Marker,
+	bases:                  [Team]Base,
+	resources:              [Team]f32,
+	control_points:         [dynamic]Control_Point,
 	// Ids stay valid when delete_selected_shapes or remove_dead_shapes compacts the array.
 	groups:                 [Control_Group][dynamic]u32,
 	next_shape_id:          u32,
@@ -275,6 +333,7 @@ Game :: struct {
 	mode:                   Game_Mode,
 	match_state:            Match_State,
 	ai_think_timer:         f32,
+	ai_train_cursor:        int,
 	commands:               [dynamic]Command,
 	command_unit_ids:       [dynamic]u32,
 	separation_pushes:      [dynamic]rl.Vector2,
@@ -303,6 +362,10 @@ delete_game :: proc(game: ^Game) {
 	delete(game.shapes)
 	delete(game.projectiles)
 	delete(game.click_markers)
+	for team in Team {
+		delete(game.bases[team].queue)
+	}
+	delete(game.control_points)
 	for group in Control_Group {
 		delete(game.groups[group])
 	}

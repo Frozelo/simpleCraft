@@ -1078,9 +1078,14 @@ test_reset_match_clears_state_and_spawns_both_teams :: proc(t: ^testing.T) {
 			ai_count += 1
 		}
 	}
-	testing.expect_value(t, player_count, 7)
-	testing.expect_value(t, ai_count, 6)
-	testing.expect_value(t, game.next_shape_id, u32(13))
+	testing.expect_value(t, player_count, 5)
+	testing.expect_value(t, ai_count, 5)
+	testing.expect_value(t, game.next_shape_id, u32(10))
+	testing.expect(t, base_is_alive(game.bases[.Player]))
+	testing.expect(t, base_is_alive(game.bases[.AI]))
+	testing.expect_value(t, len(game.control_points), 3)
+	testing.expect_value(t, game.resources[.Player], STARTING_RESOURCES)
+	testing.expect_value(t, game.resources[.AI], STARTING_RESOURCES)
 }
 
 @(test)

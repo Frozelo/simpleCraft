@@ -60,6 +60,24 @@ enqueue_selected_command :: proc(
 	)
 }
 
+enqueue_base_command :: proc(
+	game: ^Game,
+	team: Team,
+	kind: Command_Kind,
+	shape_type: Shape_Type = .Square,
+	target: rl.Vector2 = {},
+) {
+	append(
+		&game.commands,
+		Command {
+			team = team,
+			kind = kind,
+			shape_type = shape_type,
+			target = target,
+		},
+	)
+}
+
 process_commands :: proc(game: ^Game) {
 	if len(game.commands) == 0 {
 		return
@@ -69,6 +87,17 @@ process_commands :: proc(game: ^Game) {
 	defer delete(indices)
 
 	for cmd in game.commands {
+		if cmd.kind == .Train_Unit {
+			queue_unit_training(game, cmd.team, cmd.shape_type)
+			continue
+		}
+		if cmd.kind == .Set_Rally {
+			if base_is_alive(game.bases[cmd.team]) {
+				game.bases[cmd.team].rally_point = cmd.target
+			}
+			continue
+		}
+
 		clear(&indices)
 		ids := game.command_unit_ids[cmd.unit_start : cmd.unit_start + cmd.unit_count]
 		for shape, i in game.shapes {
@@ -90,6 +119,7 @@ process_commands :: proc(game: ^Game) {
 				shape.target = shape.pos
 				shape.is_moving = false
 				shape.order = .Idle
+				shape.target_kind = .None
 				shape.target_id = 0
 			}
 		case .Attack_Move:
@@ -98,6 +128,7 @@ process_commands :: proc(game: ^Game) {
 				shape := &game.shapes[index]
 				shape.order = .Attack_Move
 				shape.order_target = shape.target
+				shape.target_kind = .None
 				shape.target_id = 0
 			}
 		case .Attack_Target:
@@ -109,10 +140,25 @@ process_commands :: proc(game: ^Game) {
 			for index in indices {
 				shape := &game.shapes[index]
 				shape.order = .Attack_Target
+				shape.target_kind = .Unit
 				shape.target_id = cmd.target_id
 				shape.target = target_pos
 				shape.is_moving = !in_attack_range(shape^, game.shapes[target_idx])
 			}
+		case .Attack_Base:
+			target_base := game.bases[enemy_team(cmd.team)]
+			if !base_is_alive(target_base) {
+				continue
+			}
+			for index in indices {
+				shape := &game.shapes[index]
+				shape.order = .Attack_Target
+				shape.target_kind = .Base
+				shape.target_id = 0
+				shape.target = target_base.pos
+				shape.is_moving = !in_attack_range_of_base(shape^, target_base)
+			}
+		case .Train_Unit, .Set_Rally:
 		}
 	}
 

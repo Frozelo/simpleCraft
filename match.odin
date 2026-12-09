@@ -8,6 +8,13 @@ reset_match :: proc(game: ^Game, seed: u64 = DEFAULT_SIM_SEED) {
 	clear(&game.click_markers)
 	clear(&game.commands)
 	clear(&game.command_unit_ids)
+	clear(&game.control_points)
+	for team in Team {
+		clear(&game.bases[team].queue)
+		game.bases[team].active = false
+		game.bases[team].selected = false
+		game.resources[team] = STARTING_RESOURCES
+	}
 	for group in Control_Group {
 		clear(&game.groups[group])
 	}
@@ -25,28 +32,35 @@ reset_match :: proc(game: ^Game, seed: u64 = DEFAULT_SIM_SEED) {
 	game.mode = .Match
 	game.match_state = .Playing
 	game.ai_think_timer = AI_THINK_INTERVAL
+	game.ai_train_cursor = 0
 	init_game(game, seed)
 
-	spawn_skirmish_scenario(game)
+	spawn_strategy_scenario(game)
 }
 
-spawn_skirmish_scenario :: proc(game: ^Game) {
-	// Player army (left): 4 fast melee Squares in front + 3 ranged Triangles behind.
-	player_squares := [4]rl.Vector2{{300, 270}, {300, 330}, {300, 390}, {300, 450}}
+spawn_strategy_scenario :: proc(game: ^Game) {
+	init_base(game, .Player, {110, 360}, {260, 360})
+	init_base(game, .AI, {1170, 360}, {1020, 360})
+
+	append(&game.control_points, Control_Point{pos = {640, 145}, radius = CONTROL_POINT_RADIUS})
+	append(&game.control_points, Control_Point{pos = {640, 360}, radius = CONTROL_POINT_RADIUS})
+	append(&game.control_points, Control_Point{pos = {640, 575}, radius = CONTROL_POINT_RADIUS})
+
+	// Starting vanguard squads in front of each Base.
+	player_squares := [3]rl.Vector2{{250, 300}, {250, 360}, {250, 420}}
 	for pos in player_squares {
 		add_shape_for_team(game, .Square, .Player, pos)
 	}
-	player_triangles := [3]rl.Vector2{{230, 300}, {230, 360}, {230, 420}}
+	player_triangles := [2]rl.Vector2{{200, 330}, {200, 390}}
 	for pos in player_triangles {
 		add_shape_for_team(game, .Triangle, .Player, pos)
 	}
 
-	// AI army (right): 4 heavy melee Circles in front + 2 ranged Triangles behind.
-	ai_circles := [4]rl.Vector2{{980, 270}, {980, 330}, {980, 390}, {980, 450}}
+	ai_circles := [3]rl.Vector2{{1030, 300}, {1030, 360}, {1030, 420}}
 	for pos in ai_circles {
 		add_shape_for_team(game, .Circle, .AI, pos)
 	}
-	ai_triangles := [2]rl.Vector2{{1050, 330}, {1050, 390}}
+	ai_triangles := [2]rl.Vector2{{1080, 330}, {1080, 390}}
 	for pos in ai_triangles {
 		add_shape_for_team(game, .Triangle, .AI, pos)
 	}
@@ -67,6 +81,15 @@ toggle_game_mode :: proc(game: ^Game) {
 
 check_match_state :: proc(game: ^Game) {
 	if game.mode != .Match || game.match_state != .Playing {
+		return
+	}
+
+	if has_active_bases(game) {
+		if !base_is_alive(game.bases[.AI]) {
+			game.match_state = .Victory
+		} else if !base_is_alive(game.bases[.Player]) {
+			game.match_state = .Defeat
+		}
 		return
 	}
 

@@ -39,6 +39,7 @@ reset_match :: proc(game: ^Game, seed: u64 = DEFAULT_SIM_SEED) {
 }
 
 spawn_strategy_scenario :: proc(game: ^Game) {
+	init_arena_map(&game.tile_map)
 	init_base(game, .Player, {110, 360}, {260, 360})
 	init_base(game, .AI, {1170, 360}, {1020, 360})
 

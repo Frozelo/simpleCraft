@@ -38,6 +38,12 @@ CAPTURE_RATE :: f32(0.25)
 BASE_INCOME_PER_SEC :: f32(4.0)
 POINT_INCOME_PER_SEC :: f32(6.0)
 STARTING_RESOURCES :: f32(120.0)
+TILE_SIZE :: f32(32.0)
+MAP_DEFAULT_WIDTH :: 40
+MAP_DEFAULT_HEIGHT :: 23
+CELL_SIZE :: f32(48.0)
+MAX_PATH_WAYPOINTS :: 64
+REPATH_INTERVAL :: f32(0.3)
 CONTROL_GROUP_HUD_KEY_FONT :: 16
 CONTROL_GROUP_HUD_COUNT_FONT :: 14
 CONTROL_GROUP_HUD_MARGIN :: 10
@@ -130,6 +136,40 @@ Control_Point :: struct {
 	radius:   f32,
 	owner:    Control_Owner,
 	progress: f32, // [-1.0 .. +1.0]: -1 = AI, 0 = Neutral, +1 = Player
+}
+
+Tile_Map :: struct {
+	width:   int,
+	height:  int,
+	blocked: [dynamic]bool,
+}
+
+Path_Node :: struct {
+	tile:    i32,
+	f_score: f32,
+}
+
+Pathfinder :: struct {
+	g_score:       [dynamic]f32,
+	came_from:     [dynamic]i32,
+	visited_stamp: [dynamic]u32,
+	closed_stamp:  [dynamic]u32,
+	current_stamp: u32,
+	open_heap:     [dynamic]Path_Node,
+	raw_tiles:     [dynamic]i32,
+}
+
+Spatial_Grid :: struct {
+	width:     int,
+	height:    int,
+	cell_size: f32,
+	world_w:   f32,
+	world_h:   f32,
+	offsets:   [dynamic]int,
+	counts:    [dynamic]int,
+	cursor:    [dynamic]int,
+	entries:   [dynamic]int,
+	built_len: int,
 }
 
 Game_Mode :: enum u8 {
@@ -314,6 +354,10 @@ Shape :: struct {
 	target_kind:  Target_Kind,
 	target_id:    u32,
 	hit_flash:    f32,
+	path:         [MAX_PATH_WAYPOINTS]rl.Vector2,
+	path_len:     u8,
+	path_index:   u8,
+	repath_timer: f32,
 }
 
 Game :: struct {
@@ -323,11 +367,15 @@ Game :: struct {
 	bases:                  [Team]Base,
 	resources:              [Team]f32,
 	control_points:         [dynamic]Control_Point,
+	tile_map:               Tile_Map,
+	pathfinder:             Pathfinder,
+	spatial_grid:           Spatial_Grid,
 	// Ids stay valid when delete_selected_shapes or remove_dead_shapes compacts the array.
 	groups:                 [Control_Group][dynamic]u32,
 	next_shape_id:          u32,
 	tick:                   u64,
 	sim_accumulator:        f32,
+	last_sim_tick_ms:       f32,
 	rng:                    rand.Default_Random_State,
 	rng_initialized:        bool,
 	mode:                   Game_Mode,
@@ -366,6 +414,9 @@ delete_game :: proc(game: ^Game) {
 		delete(game.bases[team].queue)
 	}
 	delete(game.control_points)
+	delete_tile_map(&game.tile_map)
+	delete_pathfinder(&game.pathfinder)
+	delete_spatial_grid(&game.spatial_grid)
 	for group in Control_Group {
 		delete(game.groups[group])
 	}

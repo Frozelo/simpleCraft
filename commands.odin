@@ -117,6 +117,8 @@ process_commands :: proc(game: ^Game) {
 			for index in indices {
 				shape := &game.shapes[index]
 				shape.target = shape.pos
+				shape.path_len = 0
+				shape.path_index = 0
 				shape.is_moving = false
 				shape.order = .Idle
 				shape.target_kind = .None
@@ -127,7 +129,6 @@ process_commands :: proc(game: ^Game) {
 			for index in indices {
 				shape := &game.shapes[index]
 				shape.order = .Attack_Move
-				shape.order_target = shape.target
 				shape.target_kind = .None
 				shape.target_id = 0
 			}

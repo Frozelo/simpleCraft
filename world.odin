@@ -3,7 +3,15 @@ package game
 import "core:log"
 import "core:math"
 import "core:math/rand"
+import "core:time"
 import rl "vendor:raylib"
+
+map_world_size :: proc(game: ^Game) -> (f32, f32) {
+	if tile_map_active(game.tile_map) {
+		return f32(game.tile_map.width) * TILE_SIZE, f32(game.tile_map.height) * TILE_SIZE
+	}
+	return f32(WINDOW_WIDTH), f32(WINDOW_HEIGHT)
+}
 
 advance_frame :: proc(game: ^Game, frame_dt: f32) -> int {
 	if frame_dt <= 0 {
@@ -31,13 +39,18 @@ step_simulation :: proc(game: ^Game, dt: f32) {
 		return
 	}
 
+	tick_start := time.tick_now()
+	world_w, world_h := map_world_size(game)
+
 	update_control_points(game, dt)
 	update_economy(game, dt)
 	update_bases(game, dt)
 	update_ai(game, dt)
 	process_commands(game)
+	rebuild_spatial_grid(&game.spatial_grid, game.shapes[:], world_w, world_h)
 	update_combat_targets(game)
 	advance_shapes(game, dt)
+	rebuild_spatial_grid(&game.spatial_grid, game.shapes[:], world_w, world_h)
 	apply_separation(game, dt)
 	update_attacks(game, dt)
 	advance_projectiles(game, dt)
@@ -46,6 +59,7 @@ step_simulation :: proc(game: ^Game, dt: f32) {
 	advance_notice(game, dt)
 	advance_click_markers(game, dt)
 	game.tick += 1
+	game.last_sim_tick_ms = f32(time.duration_milliseconds(time.tick_since(tick_start)))
 }
 
 advance_notice :: proc(game: ^Game, dt: f32) {
@@ -91,7 +105,7 @@ add_shape_for_team :: proc(
 	position: rl.Vector2,
 ) -> bool {
 	shape := make_shape(shape_type, team, position)
-	if overlaps_any_shape(game, shape) {
+	if overlaps_any_shape(game, shape) || shape_overlaps_blocked_tiles(game.tile_map, shape) {
 		show_placement_notice(game)
 		log.infof("shape placement blocked type=%v x=%v y=%v", shape_type, position.x, position.y)
 		return false
@@ -183,10 +197,11 @@ issue_move_to_indices :: proc(game: ^Game, indices: []int, click: rl.Vector2) {
 
 	for index, i in indices {
 		shape := &game.shapes[index]
-		shape.target = {targets[i].x + (click.x - center.x), targets[i].y + (click.y - center.y)}
-		shape.is_moving = shape.pos != shape.target
+		dest := rl.Vector2{targets[i].x + (click.x - center.x), targets[i].y + (click.y - center.y)}
+		assign_unit_path(game, shape, dest)
 		shape.order = .Move if shape.is_moving else .Idle
-		shape.order_target = shape.target
+		final_dest := shape.path[shape.path_len - 1] if shape.path_len > 0 else dest
+		shape.order_target = final_dest
 		shape.target_kind = .None
 		shape.target_id = 0
 	}
@@ -230,6 +245,9 @@ advance_shapes :: proc(game: ^Game, dt: f32) {
 	}
 
 	for &shape in game.shapes {
+		if shape.repath_timer > 0 {
+			shape.repath_timer = max(0, shape.repath_timer - dt)
+		}
 		if !shape.is_moving {
 			continue
 		}
@@ -241,7 +259,14 @@ advance_shapes :: proc(game: ^Game, dt: f32) {
 		distance := rl.Vector2Distance(shape.pos, shape.target)
 		if distance <= max(step, ARRIVAL_EPSILON) {
 			shape.pos = shape.target
-			shape.is_moving = false
+			if int(shape.path_index) + 1 < int(shape.path_len) {
+				shape.path_index += 1
+				shape.target = shape.path[shape.path_index]
+			} else {
+				shape.path_len = 0
+				shape.path_index = 0
+				shape.is_moving = false
+			}
 			continue
 		}
 
@@ -252,61 +277,60 @@ advance_shapes :: proc(game: ^Game, dt: f32) {
 
 apply_separation :: proc(game: ^Game, dt: f32) {
 	n := len(game.shapes)
-	if dt <= 0 || n < 2 {
+	if dt <= 0 || n == 0 {
 		return
 	}
 
-	resize(&game.separation_pushes, n)
-	for i in 0 ..< n {
-		game.separation_pushes[i] = {}
-	}
+	if n >= 2 {
+		resize(&game.separation_pushes, n)
+		for i in 0 ..< n {
+			game.separation_pushes[i] = {}
+		}
 
-	max_push := SEPARATION_STRENGTH * dt
-	for a in 0 ..< n {
-		size_a := SHAPE_DEFINITIONS[game.shapes[a].shape_type].size
-		pos_a := game.shapes[a].pos
-		for b in a + 1 ..< n {
-			size_b := SHAPE_DEFINITIONS[game.shapes[b].shape_type].size
-			min_dist := (size_a + size_b) / 2 + SEPARATION_GAP
+		max_push := SEPARATION_STRENGTH * dt
+		use_grid := spatial_grid_active(game.spatial_grid, n)
+		max_unit_size: f32 = 25.0
 
-			dx := game.shapes[b].pos.x - pos_a.x
-			dy := game.shapes[b].pos.y - pos_a.y
-			dist_sq := dx * dx + dy * dy
-			if dist_sq >= min_dist * min_dist {
-				continue
-			}
+		for a in 0 ..< n {
+			size_a := SHAPE_DEFINITIONS[game.shapes[a].shape_type].size
+			pos_a := game.shapes[a].pos
 
-			nx, ny, dist: f32
-			if dist_sq < 1e-8 {
-				angle := rand.float32(game_rng(game)) * math.TAU
-				nx = math.cos(angle)
-				ny = math.sin(angle)
-				dist = 0
+			if use_grid {
+				query_r := (size_a + max_unit_size) * 0.5 + SEPARATION_GAP
+				min_cx, max_cx, min_cy, max_cy := spatial_cell_range(game.spatial_grid, pos_a, query_r)
+				for cy in min_cy ..= max_cy {
+					row := cy * game.spatial_grid.width
+					for cx in min_cx ..= max_cx {
+						cell := row + cx
+						start := game.spatial_grid.offsets[cell]
+						end := game.spatial_grid.offsets[cell + 1]
+						for b in game.spatial_grid.entries[start:end] {
+							if b <= a {
+								continue
+							}
+							accumulate_pair_separation(game, a, b, size_a, pos_a, max_push)
+						}
+					}
+				}
 			} else {
-				dist = math.sqrt(dist_sq)
-				nx = dx / dist
-				ny = dy / dist
+				for b in a + 1 ..< n {
+					accumulate_pair_separation(game, a, b, size_a, pos_a, max_push)
+				}
 			}
-
-			push := min((min_dist - dist) * 0.5, max_push)
-			game.separation_pushes[a].x -= nx * push
-			game.separation_pushes[a].y -= ny * push
-			game.separation_pushes[b].x += nx * push
-			game.separation_pushes[b].y += ny * push
 		}
-	}
 
-	max_push_sq := max_push * max_push
-	for i in 0 ..< n {
-		p := game.separation_pushes[i]
-		mag_sq := p.x * p.x + p.y * p.y
-		if mag_sq > max_push_sq {
-			scale := max_push / math.sqrt(mag_sq)
-			p.x *= scale
-			p.y *= scale
+		max_push_sq := max_push * max_push
+		for i in 0 ..< n {
+			p := game.separation_pushes[i]
+			mag_sq := p.x * p.x + p.y * p.y
+			if mag_sq > max_push_sq {
+				scale := max_push / math.sqrt(mag_sq)
+				p.x *= scale
+				p.y *= scale
+			}
+			game.shapes[i].pos.x += p.x
+			game.shapes[i].pos.y += p.y
 		}
-		game.shapes[i].pos.x += p.x
-		game.shapes[i].pos.y += p.y
 	}
 
 	// Keep units outside active Base footprints.
@@ -333,4 +357,48 @@ apply_separation :: proc(game: ^Game, dt: f32) {
 			}
 		}
 	}
+
+	// Keep units outside blocked tiles and inside map bounds.
+	if tile_map_active(game.tile_map) {
+		for &shape in game.shapes {
+			radius := SHAPE_DEFINITIONS[shape.shape_type].size * 0.5 + 1.0
+			shape.pos = push_point_out_of_blocked_tiles(game.tile_map, shape.pos, radius)
+		}
+	}
+}
+
+accumulate_pair_separation :: proc(
+	game: ^Game,
+	a, b: int,
+	size_a: f32,
+	pos_a: rl.Vector2,
+	max_push: f32,
+) {
+	size_b := SHAPE_DEFINITIONS[game.shapes[b].shape_type].size
+	min_dist := (size_a + size_b) / 2 + SEPARATION_GAP
+
+	dx := game.shapes[b].pos.x - pos_a.x
+	dy := game.shapes[b].pos.y - pos_a.y
+	dist_sq := dx * dx + dy * dy
+	if dist_sq >= min_dist * min_dist {
+		return
+	}
+
+	nx, ny, dist: f32
+	if dist_sq < 1e-8 {
+		angle := rand.float32(game_rng(game)) * math.TAU
+		nx = math.cos(angle)
+		ny = math.sin(angle)
+		dist = 0
+	} else {
+		dist = math.sqrt(dist_sq)
+		nx = dx / dist
+		ny = dy / dist
+	}
+
+	push := min((min_dist - dist) * 0.5, max_push)
+	game.separation_pushes[a].x -= nx * push
+	game.separation_pushes[a].y -= ny * push
+	game.separation_pushes[b].x += nx * push
+	game.separation_pushes[b].y += ny * push
 }

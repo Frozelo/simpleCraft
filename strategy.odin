@@ -173,7 +173,7 @@ find_spawn_pos_around_base :: proc(
 				base.pos.y + math.sin(angle) * radius,
 			}
 			candidate := make_shape(shape_type, base.team, candidate_pos)
-			if !overlaps_any_shape(game, candidate) {
+			if !overlaps_any_shape(game, candidate) && !shape_overlaps_blocked_tiles(game.tile_map, candidate) {
 				return candidate_pos
 			}
 		}

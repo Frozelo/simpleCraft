@@ -36,6 +36,34 @@ find_nearest_enemy_in_range :: proc(game: ^Game, unit_index: int, max_range: f32
 	best_id: u32 = 0
 	best_dist_sq := max_range * max_range
 
+	if spatial_grid_active(game.spatial_grid, len(game.shapes)) {
+		min_cx, max_cx, min_cy, max_cy := spatial_cell_range(game.spatial_grid, unit.pos, max_range)
+		for cy in min_cy ..= max_cy {
+			row := cy * game.spatial_grid.width
+			for cx in min_cx ..= max_cx {
+				cell := row + cx
+				start := game.spatial_grid.offsets[cell]
+				end := game.spatial_grid.offsets[cell + 1]
+				for i in game.spatial_grid.entries[start:end] {
+					other := game.shapes[i]
+					if i == unit_index || other.team == unit.team || other.hp <= 0 {
+						continue
+					}
+					dx := other.pos.x - unit.pos.x
+					dy := other.pos.y - unit.pos.y
+					dist_sq := dx * dx + dy * dy
+					if dist_sq <= best_dist_sq {
+						if best_id == 0 || dist_sq < best_dist_sq || (dist_sq == best_dist_sq && other.id < best_id) {
+							best_dist_sq = dist_sq
+							best_id = other.id
+						}
+					}
+				}
+			}
+		}
+		return best_id, best_id != 0
+	}
+
 	for other, i in game.shapes {
 		if i == unit_index || other.team == unit.team || other.hp <= 0 {
 			continue
@@ -44,7 +72,7 @@ find_nearest_enemy_in_range :: proc(game: ^Game, unit_index: int, max_range: f32
 		dy := other.pos.y - unit.pos.y
 		dist_sq := dx * dx + dy * dy
 		if dist_sq <= best_dist_sq {
-			if best_id == 0 || dist_sq < best_dist_sq {
+			if best_id == 0 || dist_sq < best_dist_sq || (dist_sq == best_dist_sq && other.id < best_id) {
 				best_dist_sq = dist_sq
 				best_id = other.id
 			}
@@ -135,10 +163,17 @@ update_combat_targets :: proc(game: ^Game) {
 				target := game.shapes[target_idx]
 				if in_attack_range(shape^, target) {
 					shape.target = shape.pos
+					shape.path_len = 0
+					shape.path_index = 0
 					shape.is_moving = false
-				} else {
+				} else if !tile_map_active(game.tile_map) || has_line_of_sight(game.tile_map, shape.pos, target.pos) {
 					shape.target = target.pos
+					shape.path_len = 0
+					shape.path_index = 0
 					shape.is_moving = true
+				} else if shape.path_len == 0 || shape.repath_timer <= 0 {
+					assign_unit_path(game, shape, target.pos)
+					shape.repath_timer = REPATH_INTERVAL
 				}
 				continue
 			}
@@ -149,10 +184,17 @@ update_combat_targets :: proc(game: ^Game) {
 			if base_is_alive(foe_base) {
 				if in_attack_range_of_base(shape^, foe_base) {
 					shape.target = shape.pos
+					shape.path_len = 0
+					shape.path_index = 0
 					shape.is_moving = false
-				} else {
+				} else if !tile_map_active(game.tile_map) || has_line_of_sight(game.tile_map, shape.pos, foe_base.pos) {
 					shape.target = foe_base.pos
+					shape.path_len = 0
+					shape.path_index = 0
 					shape.is_moving = true
+				} else if shape.path_len == 0 || shape.repath_timer <= 0 {
+					assign_unit_path(game, shape, foe_base.pos)
+					shape.repath_timer = REPATH_INTERVAL
 				}
 				continue
 			}
@@ -164,14 +206,17 @@ update_combat_targets :: proc(game: ^Game) {
 			if rl.Vector2Distance(shape.pos, shape.order_target) <= ARRIVAL_EPSILON {
 				shape.pos = shape.order_target
 				shape.target = shape.order_target
+				shape.path_len = 0
+				shape.path_index = 0
 				shape.is_moving = false
 				shape.order = .Idle
-			} else {
-				shape.target = shape.order_target
-				shape.is_moving = true
+			} else if !shape.is_moving {
+				assign_unit_path(game, shape, shape.order_target)
 			}
 		case .Attack_Target:
 			shape.target = shape.pos
+			shape.path_len = 0
+			shape.path_index = 0
 			shape.is_moving = false
 			shape.order = .Idle
 		case .Idle, .Move:

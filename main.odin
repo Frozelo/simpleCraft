@@ -58,6 +58,6 @@ collect_input :: proc(game: ^Game) {
 	update_control_groups(game)
 
 	if rl.IsMouseButtonPressed(.RIGHT) {
-		move_selected_shapes(game, rl.GetMousePosition())
+		enqueue_selected_command(game, .Move, rl.GetMousePosition())
 	}
 }

@@ -65,6 +65,20 @@ Control_Group :: enum u8 {
 	Nine,
 }
 
+Command_Kind :: enum u8 {
+	Move,
+	Stop,
+}
+
+Command :: struct {
+	team:       Team,
+	kind:       Command_Kind,
+	unit_start: int,
+	unit_count: int,
+	target:     rl.Vector2,
+	target_id:  u32,
+}
+
 CONTROL_GROUP_KEYS := [Control_Group]rl.KeyboardKey {
 	.One   = .ONE,
 	.Two   = .TWO,
@@ -175,6 +189,8 @@ Game :: struct {
 	sim_accumulator:        f32,
 	rng:                    rand.Default_Random_State,
 	rng_initialized:        bool,
+	commands:               [dynamic]Command,
+	command_unit_ids:       [dynamic]u32,
 	selection_start:        rl.Vector2,
 	selecting:              bool,
 	last_click_at:          f64,
@@ -200,4 +216,6 @@ delete_game :: proc(game: ^Game) {
 	for group in Control_Group {
 		delete(game.groups[group])
 	}
+	delete(game.commands)
+	delete(game.command_unit_ids)
 }

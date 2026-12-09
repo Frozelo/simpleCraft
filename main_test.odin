@@ -767,6 +767,57 @@ test_move_cluster_is_deterministic_for_same_seed :: proc(t: ^testing.T) {
 	testing.expect(t, first[0] != different[0] || first[1] != different[1] || first[2] != different[2])
 }
 
+@(test)
+test_command_queue_executes_move_and_stop :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	append(&game.shapes, Shape{id = 1, shape_type = .Square, team = .Player, pos = {10, 10}, selected = true})
+	append(&game.shapes, Shape{id = 2, shape_type = .Square, team = .Player, pos = {60, 10}})
+
+	enqueue_selected_command(&game, .Move, {210, 10})
+	testing.expect_value(t, len(game.commands), 1)
+	testing.expect_value(t, len(game.command_unit_ids), 1)
+
+	step_simulation(&game, FIXED_DT)
+	testing.expect_value(t, len(game.commands), 0)
+	testing.expect_value(t, len(game.command_unit_ids), 0)
+	testing.expect(t, game.shapes[0].is_moving)
+	testing.expect(t, game.shapes[0].pos.x > 10)
+	testing.expect(t, !game.shapes[1].is_moving)
+
+	pos_before_stop := game.shapes[0].pos
+	enqueue_selected_command(&game, .Stop)
+	step_simulation(&game, FIXED_DT)
+	testing.expect(t, !game.shapes[0].is_moving)
+	testing.expect_value(t, game.shapes[0].pos, pos_before_stop)
+	testing.expect_value(t, game.shapes[0].target, pos_before_stop)
+}
+
+@(test)
+test_command_enforces_team_isolation :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	append(&game.shapes, Shape{id = 1, shape_type = .Square, team = .Player, pos = {10, 10}})
+	append(&game.shapes, Shape{id = 2, shape_type = .Circle, team = .AI, pos = {100, 10}})
+
+	// A Player command listing an AI id must only move the Player unit.
+	enqueue_command(&game, .Player, .Move, []u32{1, 2}, {200, 10})
+	step_simulation(&game, FIXED_DT)
+	testing.expect(t, game.shapes[0].is_moving)
+	testing.expect(t, !game.shapes[1].is_moving)
+	testing.expect_value(t, game.shapes[1].pos, rl.Vector2{100, 10})
+
+	// An AI command listing a Player id must only move the AI unit.
+	enqueue_command(&game, .AI, .Move, []u32{1, 2}, {300, 10})
+	step_simulation(&game, FIXED_DT)
+	testing.expect(t, game.shapes[1].is_moving)
+	testing.expect(t, game.shapes[1].pos.x > 100)
+}
+
 release_selection :: proc(game: ^Game, start, end: rl.Vector2, now: f64) {
 	game.selection_start = start
 	game.selecting = true

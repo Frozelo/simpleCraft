@@ -25,6 +25,7 @@ advance_frame :: proc(game: ^Game, frame_dt: f32) -> int {
 }
 
 step_simulation :: proc(game: ^Game, dt: f32) {
+	process_commands(game)
 	advance_shapes(game, dt)
 	advance_notice(game, dt)
 	game.tick += 1
@@ -107,6 +108,10 @@ move_selected_shapes :: proc(game: ^Game, click: rl.Vector2) {
 		}
 		append(&indices, i)
 	}
+	issue_move_to_indices(game, indices[:], click)
+}
+
+issue_move_to_indices :: proc(game: ^Game, indices: []int, click: rl.Vector2) {
 	if len(indices) == 0 {
 		return
 	}
@@ -122,7 +127,7 @@ move_selected_shapes :: proc(game: ^Game, click: rl.Vector2) {
 	}
 
 	for _ in 0 ..< CLUSTER_PASSES {
-		separate_cluster(game, indices[:], targets)
+		separate_cluster(game, indices, targets)
 	}
 
 	center := rl.Vector2{}
@@ -178,7 +183,7 @@ advance_shapes :: proc(game: ^Game, dt: f32) {
 	}
 
 	for &shape in game.shapes {
-		if shape.team != .Player || !shape.is_moving {
+		if !shape.is_moving {
 			continue
 		}
 

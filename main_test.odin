@@ -1,7 +1,9 @@
 package game
 
 import "core:math"
+import "core:math/rand"
 import "core:testing"
+import "core:time"
 import rl "vendor:raylib"
 
 @(test)
@@ -1337,6 +1339,229 @@ test_strategic_ai_trains_units_and_targets_points :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, has_train)
 	testing.expect(t, has_attack_move)
+}
+
+@(test)
+test_astar_finds_path_around_wall :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	init_tile_map(&game.tile_map, 20, 15)
+	set_tile_rect_blocked(&game.tile_map, 10, 2, 10, 12, true)
+
+	start := tile_to_world_center(5, 7)
+	goal := tile_to_world_center(15, 7)
+
+	waypoints: [MAX_PATH_WAYPOINTS]rl.Vector2
+	count := find_path(&game.pathfinder, game.tile_map, start, goal, &waypoints)
+	testing.expect(t, count > 1)
+	if count == 0 {
+		return
+	}
+	for i in 0 ..< count {
+		testing.expect(t, !point_in_blocked_tile(game.tile_map, waypoints[i]))
+	}
+	testing.expect(t, rl.Vector2Distance(waypoints[count - 1], goal) < 0.01)
+
+	// Verify a real unit walks around the wall to the goal without entering any blocked tile.
+	append(&game.shapes, make_shape(.Square, .Player, start, id = 1))
+	enqueue_command(&game, .Player, .Move, []u32{1}, goal)
+	for _ in 0 ..< 300 {
+		step_simulation(&game, FIXED_DT)
+		testing.expect(t, !point_in_blocked_tile(game.tile_map, game.shapes[0].pos))
+	}
+	testing.expect(t, rl.Vector2Distance(game.shapes[0].pos, goal) <= ARRIVAL_EPSILON + 2)
+}
+
+@(test)
+test_astar_prevents_diagonal_corner_cutting :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	init_tile_map(&game.tile_map, 5, 5)
+	// Full diagonal barrier: only diagonal corner-cutting could cross it.
+	set_tile_blocked(&game.tile_map, 0, 3, true)
+	set_tile_blocked(&game.tile_map, 1, 2, true)
+	set_tile_blocked(&game.tile_map, 2, 1, true)
+	set_tile_blocked(&game.tile_map, 3, 0, true)
+
+	start := tile_to_world_center(0, 0)
+	goal := tile_to_world_center(4, 4)
+	waypoints: [MAX_PATH_WAYPOINTS]rl.Vector2
+
+	count := find_path(&game.pathfinder, game.tile_map, start, goal, &waypoints)
+	testing.expect_value(t, count, 0)
+
+	// Opening one tile breaks the barrier and allows a valid path.
+	set_tile_blocked(&game.tile_map, 1, 2, false)
+	count = find_path(&game.pathfinder, game.tile_map, start, goal, &waypoints)
+	testing.expect(t, count > 0)
+}
+
+@(test)
+test_astar_handles_unreachable_and_blocked_goal :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	init_tile_map(&game.tile_map, 10, 10)
+	// Completely box in tile (1, 1).
+	set_tile_rect_blocked(&game.tile_map, 0, 0, 2, 2, true)
+	set_tile_blocked(&game.tile_map, 1, 1, false)
+
+	waypoints: [MAX_PATH_WAYPOINTS]rl.Vector2
+	unreachable := find_path(
+		&game.pathfinder,
+		game.tile_map,
+		tile_to_world_center(1, 1),
+		tile_to_world_center(8, 8),
+		&waypoints,
+	)
+	testing.expect_value(t, unreachable, 0)
+
+	// Blocked goal on open map snaps cleanly to the nearest walkable neighbor.
+	init_tile_map(&game.tile_map, 10, 10)
+	set_tile_blocked(&game.tile_map, 5, 5, true)
+	count := find_path(
+		&game.pathfinder,
+		game.tile_map,
+		tile_to_world_center(1, 5),
+		tile_to_world_center(5, 5),
+		&waypoints,
+	)
+	testing.expect(t, count > 0)
+	if count > 0 {
+		testing.expect(t, !point_in_blocked_tile(game.tile_map, waypoints[count - 1]))
+	}
+}
+
+@(test)
+test_spatial_grid_matches_bruteforce_neighbors :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game, 12345)
+	defer delete_game(&game)
+
+	gen := game_rng(&game)
+	for i in 0 ..< 60 {
+		team: Team = .Player if i % 2 == 0 else .AI
+		pos := rl.Vector2 {
+			rand.float32(gen) * 1400 - 60, // intentionally includes out-of-bounds edges
+			rand.float32(gen) * 840 - 60,
+		}
+		append(&game.shapes, make_shape(.Square, team, pos, id = u32(i + 1)))
+	}
+
+	rebuild_spatial_grid(&game.spatial_grid, game.shapes[:], f32(WINDOW_WIDTH), f32(WINDOW_HEIGHT))
+
+	// 1. Spatial query returns a superset containing every brute-force neighbor in radius.
+	query_out: [dynamic]int
+	defer delete(query_out)
+	radii := [3]f32{40, 140, 220}
+	for radius in radii {
+		for idx in 0 ..< 15 {
+			center := game.shapes[idx].pos
+			spatial_query_indices(game.spatial_grid, center, radius, &query_out)
+			for other, j in game.shapes {
+				if rl.Vector2Distance(center, other.pos) <= radius {
+					found := false
+					for q in query_out {
+						if q == j {
+							found = true
+							break
+						}
+					}
+					testing.expect(t, found)
+				}
+			}
+		}
+	}
+
+	// 2. find_nearest_enemy_in_range with Spatial_Grid matches brute-force scan exactly.
+	for i in 0 ..< len(game.shapes) {
+		grid_id, grid_ok := find_nearest_enemy_in_range(&game, i, 190)
+
+		saved_len := game.spatial_grid.built_len
+		game.spatial_grid.built_len = -1
+		brute_id, brute_ok := find_nearest_enemy_in_range(&game, i, 190)
+		game.spatial_grid.built_len = saved_len
+
+		testing.expect_value(t, grid_ok, brute_ok)
+		testing.expect_value(t, grid_id, brute_id)
+	}
+}
+
+@(test)
+test_separation_keeps_units_outside_blocked_tiles :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game, 11)
+	defer delete_game(&game)
+
+	init_tile_map(&game.tile_map, 10, 10)
+	set_tile_rect_blocked(&game.tile_map, 5, 0, 5, 9, true)
+
+	// Place overlapping units directly against and slightly inside the wall border (x = 160).
+	wall_edge := f32(5) * TILE_SIZE
+	append(&game.shapes, make_shape(.Square, .Player, {wall_edge - 4, 160}, id = 1))
+	append(&game.shapes, make_shape(.Square, .Player, {wall_edge - 8, 160}, id = 2))
+	append(&game.shapes, make_shape(.Square, .Player, {wall_edge - 8, 162}, id = 3))
+	append(&game.shapes, make_shape(.Square, .Player, {wall_edge - 10, 158}, id = 4))
+
+	for _ in 0 ..< 30 {
+		step_simulation(&game, FIXED_DT)
+	}
+
+	for shape in game.shapes {
+		testing.expect(t, !math.is_nan(shape.pos.x) && !math.is_nan(shape.pos.y))
+		testing.expect(t, !point_in_blocked_tile(game.tile_map, shape.pos))
+		testing.expect(t, !shape_overlaps_blocked_tiles(game.tile_map, shape))
+	}
+}
+
+@(test)
+test_200_units_simulation_step_stability :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game, 777)
+	defer delete_game(&game)
+
+	init_arena_map(&game.tile_map)
+	types := [3]Shape_Type{.Square, .Triangle, .Circle}
+
+	// Spawn 100 Player units on the left and 100 AI units on the right.
+	player_ids: [dynamic]u32
+	ai_ids: [dynamic]u32
+	defer delete(player_ids)
+	defer delete(ai_ids)
+
+	for i in 0 ..< 100 {
+		col := i % 5
+		row := i / 5
+		p_pos := rl.Vector2{60 + f32(col) * 28, 50 + f32(row) * 30}
+		a_pos := rl.Vector2{1100 + f32(col) * 28, 50 + f32(row) * 30}
+		p_id := spawn_unit_unchecked(&game, types[i % 3], .Player, p_pos)
+		a_id := spawn_unit_unchecked(&game, types[i % 3], .AI, a_pos)
+		append(&player_ids, p_id)
+		append(&ai_ids, a_id)
+	}
+	testing.expect_value(t, len(game.shapes), 200)
+
+	enqueue_command(&game, .Player, .Attack_Move, player_ids[:], target = {640, 360})
+	enqueue_command(&game, .AI, .Attack_Move, ai_ids[:], target = {640, 360})
+
+	start_tick := time.tick_now()
+	for _ in 0 ..< 120 {
+		step_simulation(&game, FIXED_DT)
+	}
+	total_ms := time.duration_milliseconds(time.tick_since(start_tick))
+	avg_ms := total_ms / 120.0
+
+	// Even in unoptimized debug test mode, average tick stays well below 60 FPS frame budget.
+	testing.expect(t, avg_ms < 16.0)
+	for shape in game.shapes {
+		testing.expect(t, !math.is_nan(shape.pos.x) && !math.is_nan(shape.pos.y))
+		testing.expect(t, !point_in_blocked_tile(game.tile_map, shape.pos))
+	}
 }
 
 release_selection :: proc(game: ^Game, start, end: rl.Vector2, now: f64) {

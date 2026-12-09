@@ -4,6 +4,7 @@ import "core:fmt"
 import rl "vendor:raylib"
 
 draw :: proc(game: ^Game) {
+	draw_tile_map(game)
 	draw_control_points(game)
 	draw_click_markers(game)
 	draw_bases(game)
@@ -377,6 +378,11 @@ draw_mode_hud :: proc(game: ^Game) {
 		spawn_width := rl.MeasureText(spawn_text, 14)
 		rl.DrawText(spawn_text, screen_width - spawn_width - margin, 54, 14, rl.GRAY)
 	}
+
+	perf_text := fmt.ctprintf("FPS: %d | Sim: %.2f ms", rl.GetFPS(), game.last_sim_tick_ms)
+	perf_y: i32 = 72 if game.mode == .Sandbox else 54
+	perf_width := rl.MeasureText(perf_text, 14)
+	rl.DrawText(perf_text, screen_width - perf_width - margin, perf_y, 14, rl.DARKGRAY)
 }
 
 draw_match_overlay :: proc(game: ^Game) {
@@ -402,6 +408,24 @@ draw_match_overlay :: proc(game: ^Game) {
 	hint_x := (screen_width - hint_width) / 2
 	hint_y := title_y + title_size + 16
 	rl.DrawText(hint, hint_x, hint_y, hint_size, rl.RAYWHITE)
+}
+
+draw_tile_map :: proc(game: ^Game) {
+	m := game.tile_map
+	if !tile_map_active(m) {
+		return
+	}
+
+	for ty in 0 ..< m.height {
+		for tx in 0 ..< m.width {
+			if !m.blocked[tile_index(m, tx, ty)] {
+				continue
+			}
+			r := tile_rect(tx, ty)
+			rl.DrawRectangleRec(r, {48, 54, 66, 255})
+			rl.DrawRectangleLinesEx(r, 1, {74, 84, 102, 255})
+		}
+	}
 }
 
 draw_control_points :: proc(game: ^Game) {

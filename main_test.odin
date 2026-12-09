@@ -721,7 +721,11 @@ test_fixed_timestep_accumulator_clamps_and_steps :: proc(t: ^testing.T) {
 	init_game(&game)
 	defer delete_game(&game)
 
-	append(&game.shapes, Shape{id = 1, shape_type = .Square, team = .Player, target = {600, 0}, is_moving = true})
+	unit := make_shape(.Square, .Player, {}, id = 1)
+	unit.target = {600, 0}
+	unit.is_moving = true
+	unit.order = .Move
+	append(&game.shapes, unit)
 
 	testing.expect_value(t, advance_frame(&game, 0), 0)
 	testing.expect_value(t, game.tick, u64(0))
@@ -774,8 +778,10 @@ test_command_queue_executes_move_and_stop :: proc(t: ^testing.T) {
 	init_game(&game)
 	defer delete_game(&game)
 
-	append(&game.shapes, Shape{id = 1, shape_type = .Square, team = .Player, pos = {10, 10}, selected = true})
-	append(&game.shapes, Shape{id = 2, shape_type = .Square, team = .Player, pos = {60, 10}})
+	unit_a := make_shape(.Square, .Player, {10, 10}, id = 1)
+	unit_a.selected = true
+	unit_b := make_shape(.Square, .Player, {60, 10}, id = 2)
+	append(&game.shapes, unit_a, unit_b)
 
 	enqueue_selected_command(&game, .Move, {210, 10})
 	testing.expect_value(t, len(game.commands), 1)
@@ -802,21 +808,21 @@ test_command_enforces_team_isolation :: proc(t: ^testing.T) {
 	init_game(&game)
 	defer delete_game(&game)
 
-	append(&game.shapes, Shape{id = 1, shape_type = .Square, team = .Player, pos = {10, 10}})
-	append(&game.shapes, Shape{id = 2, shape_type = .Circle, team = .AI, pos = {100, 10}})
+	append(&game.shapes, make_shape(.Square, .Player, {10, 10}, id = 1))
+	append(&game.shapes, make_shape(.Circle, .AI, {400, 10}, id = 2))
 
 	// A Player command listing an AI id must only move the Player unit.
 	enqueue_command(&game, .Player, .Move, []u32{1, 2}, {200, 10})
 	step_simulation(&game, FIXED_DT)
 	testing.expect(t, game.shapes[0].is_moving)
 	testing.expect(t, !game.shapes[1].is_moving)
-	testing.expect_value(t, game.shapes[1].pos, rl.Vector2{100, 10})
+	testing.expect_value(t, game.shapes[1].pos, rl.Vector2{400, 10})
 
 	// An AI command listing a Player id must only move the AI unit.
-	enqueue_command(&game, .AI, .Move, []u32{1, 2}, {300, 10})
+	enqueue_command(&game, .AI, .Move, []u32{1, 2}, {600, 10})
 	step_simulation(&game, FIXED_DT)
 	testing.expect(t, game.shapes[1].is_moving)
-	testing.expect(t, game.shapes[1].pos.x > 100)
+	testing.expect(t, game.shapes[1].pos.x > 400)
 }
 
 @(test)
@@ -826,9 +832,9 @@ test_runtime_separation_pushes_overlapping_units_apart :: proc(t: ^testing.T) {
 	defer delete_game(&game)
 
 	// Two coincident squares and a third closely overlapping square.
-	append(&game.shapes, Shape{id = 1, shape_type = .Square, team = .Player, pos = {100, 100}})
-	append(&game.shapes, Shape{id = 2, shape_type = .Square, team = .Player, pos = {100, 100}})
-	append(&game.shapes, Shape{id = 3, shape_type = .Square, team = .AI, pos = {105, 100}})
+	append(&game.shapes, make_shape(.Square, .Player, {100, 100}, id = 1))
+	append(&game.shapes, make_shape(.Square, .Player, {100, 100}, id = 2))
+	append(&game.shapes, make_shape(.Square, .Player, {105, 100}, id = 3))
 
 	for _ in 0 ..< 30 {
 		step_simulation(&game, FIXED_DT)

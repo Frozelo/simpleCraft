@@ -26,8 +26,12 @@ advance_frame :: proc(game: ^Game, frame_dt: f32) -> int {
 
 step_simulation :: proc(game: ^Game, dt: f32) {
 	process_commands(game)
+	update_combat_targets(game)
 	advance_shapes(game, dt)
 	apply_separation(game, dt)
+	update_attacks(game, dt)
+	advance_projectiles(game, dt)
+	remove_dead_shapes(game)
 	advance_notice(game, dt)
 	game.tick += 1
 }
@@ -43,17 +47,42 @@ show_placement_notice :: proc(game: ^Game) {
 	game.notice_remaining = NOTICE_DURATION
 }
 
-add_shape :: proc(game: ^Game, shape_type: Shape_Type, position: rl.Vector2) {
+make_shape :: proc(
+	shape_type: Shape_Type,
+	team: Team,
+	position: rl.Vector2,
+	id: u32 = 0,
+) -> Shape {
 	definition := SHAPE_DEFINITIONS[shape_type]
-	shape := Shape {
+	return Shape {
+		id         = id,
 		shape_type = shape_type,
-		team       = definition.default_team,
+		team       = team,
 		pos        = position,
+		hp         = definition.max_hp,
 	}
+}
+
+add_shape :: proc(game: ^Game, shape_type: Shape_Type, position: rl.Vector2) -> bool {
+	return add_shape_for_team(
+		game,
+		shape_type,
+		SHAPE_DEFINITIONS[shape_type].default_team,
+		position,
+	)
+}
+
+add_shape_for_team :: proc(
+	game: ^Game,
+	shape_type: Shape_Type,
+	team: Team,
+	position: rl.Vector2,
+) -> bool {
+	shape := make_shape(shape_type, team, position)
 	if overlaps_any_shape(game, shape) {
 		show_placement_notice(game)
 		log.infof("shape placement blocked type=%v x=%v y=%v", shape_type, position.x, position.y)
-		return
+		return false
 	}
 
 	game.next_shape_id += 1
@@ -63,10 +92,11 @@ add_shape :: proc(game: ^Game, shape_type: Shape_Type, position: rl.Vector2) {
 		"shape created id=%v type=%v team=%v x=%v y=%v",
 		shape.id,
 		shape_type,
-		definition.default_team,
+		team,
 		position.x,
 		position.y,
 	)
+	return true
 }
 
 overlaps_any_shape :: proc(game: ^Game, candidate: Shape) -> bool {
@@ -143,6 +173,9 @@ issue_move_to_indices :: proc(game: ^Game, indices: []int, click: rl.Vector2) {
 		shape := &game.shapes[index]
 		shape.target = {targets[i].x + (click.x - center.x), targets[i].y + (click.y - center.y)}
 		shape.is_moving = shape.pos != shape.target
+		shape.order = .Move if shape.is_moving else .Idle
+		shape.order_target = shape.target
+		shape.target_id = 0
 	}
 }
 

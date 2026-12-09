@@ -89,6 +89,29 @@ process_commands :: proc(game: ^Game) {
 				shape := &game.shapes[index]
 				shape.target = shape.pos
 				shape.is_moving = false
+				shape.order = .Idle
+				shape.target_id = 0
+			}
+		case .Attack_Move:
+			issue_move_to_indices(game, indices[:], cmd.target)
+			for index in indices {
+				shape := &game.shapes[index]
+				shape.order = .Attack_Move
+				shape.order_target = shape.target
+				shape.target_id = 0
+			}
+		case .Attack_Target:
+			target_idx, ok := find_shape_index_by_id(game, cmd.target_id)
+			if !ok || game.shapes[target_idx].team == cmd.team {
+				continue
+			}
+			target_pos := game.shapes[target_idx].pos
+			for index in indices {
+				shape := &game.shapes[index]
+				shape.order = .Attack_Target
+				shape.target_id = cmd.target_id
+				shape.target = target_pos
+				shape.is_moving = !in_attack_range(shape^, game.shapes[target_idx])
 			}
 		}
 	}

@@ -23,6 +23,10 @@ CLUSTER_GAP :: 2
 SEPARATION_GAP :: f32(CLUSTER_GAP)
 SEPARATION_STRENGTH :: f32(180.0)
 ARRIVAL_EPSILON :: f32(2.0)
+HIT_FLASH_DURATION :: f32(0.08)
+PROJECTILE_RADIUS :: f32(3.5)
+HP_BAR_HEIGHT :: f32(4.0)
+HP_BAR_OFFSET_Y :: f32(6.0)
 CONTROL_GROUP_HUD_KEY_FONT :: 16
 CONTROL_GROUP_HUD_COUNT_FONT :: 14
 CONTROL_GROUP_HUD_MARGIN :: 10
@@ -71,6 +75,25 @@ Control_Group :: enum u8 {
 Command_Kind :: enum u8 {
 	Move,
 	Stop,
+	Attack_Move,
+	Attack_Target,
+}
+
+Unit_Order :: enum u8 {
+	Idle,
+	Move,
+	Attack_Move,
+	Attack_Target,
+}
+
+Projectile :: struct {
+	team:            Team,
+	pos:             rl.Vector2,
+	target_id:       u32,
+	last_target_pos: rl.Vector2,
+	speed:           f32,
+	damage:          f32,
+	alive:           bool,
 }
 
 Command :: struct {
@@ -133,12 +156,18 @@ Control_Group_Chip :: struct {
 }
 
 Shape_Definition :: struct {
-	name:         string,
-	geometry:     Shape_Geometry,
-	size:         f32,
-	move_speed:   f32,
-	default_team: Team,
-	spawn_key:    rl.KeyboardKey,
+	name:             string,
+	geometry:         Shape_Geometry,
+	size:             f32,
+	move_speed:       f32,
+	max_hp:           f32,
+	attack_damage:    f32,
+	attack_range:     f32,
+	aggro_range:      f32,
+	attack_cooldown:  f32,
+	projectile_speed: f32, // 0 => instant melee hit
+	default_team:     Team,
+	spawn_key:        rl.KeyboardKey,
 }
 
 TEAM_COLOR := [Team]rl.Color {
@@ -152,6 +181,12 @@ SHAPE_DEFINITIONS := [Shape_Type]Shape_Definition {
 		geometry = .Square,
 		size = 20,
 		move_speed = 200,
+		max_hp = 100,
+		attack_damage = 15,
+		attack_range = 28,
+		aggro_range = 140,
+		attack_cooldown = 0.8,
+		projectile_speed = 0,
 		default_team = .Player,
 		spawn_key = .S,
 	},
@@ -160,6 +195,12 @@ SHAPE_DEFINITIONS := [Shape_Type]Shape_Definition {
 		geometry = .Circle,
 		size = 20,
 		move_speed = 120,
+		max_hp = 150,
+		attack_damage = 18,
+		attack_range = 28,
+		aggro_range = 140,
+		attack_cooldown = 1.1,
+		projectile_speed = 0,
 		default_team = .AI,
 		spawn_key = .C,
 	},
@@ -168,24 +209,37 @@ SHAPE_DEFINITIONS := [Shape_Type]Shape_Definition {
 		geometry = .Triangle,
 		size = 25,
 		move_speed = 150,
+		max_hp = 60,
+		attack_damage = 12,
+		attack_range = 160,
+		aggro_range = 190,
+		attack_cooldown = 1.0,
+		projectile_speed = 420,
 		default_team = .Player,
 		spawn_key = .T,
 	},
 }
 
 Shape :: struct {
-	id:         u32,
-	shape_type: Shape_Type,
-	team:       Team,
-	pos:        rl.Vector2,
-	target:     rl.Vector2,
-	selected:   bool,
-	is_moving:  bool,
+	id:           u32,
+	shape_type:   Shape_Type,
+	team:         Team,
+	pos:          rl.Vector2,
+	target:       rl.Vector2,
+	selected:     bool,
+	is_moving:    bool,
+	hp:           f32,
+	attack_timer: f32,
+	order:        Unit_Order,
+	order_target: rl.Vector2,
+	target_id:    u32,
+	hit_flash:    f32,
 }
 
 Game :: struct {
 	shapes:                 [dynamic]Shape,
-	// Ids stay valid when delete_selected_shapes compacts the array.
+	projectiles:            [dynamic]Projectile,
+	// Ids stay valid when delete_selected_shapes or remove_dead_shapes compacts the array.
 	groups:                 [Control_Group][dynamic]u32,
 	next_shape_id:          u32,
 	tick:                   u64,
@@ -197,6 +251,7 @@ Game :: struct {
 	separation_pushes:      [dynamic]rl.Vector2,
 	selection_start:        rl.Vector2,
 	selecting:              bool,
+	attack_move_targeting:  bool,
 	last_click_at:          f64,
 	last_click_shape_index: int,
 	has_last_click:         bool,
@@ -217,6 +272,7 @@ game_rng :: proc(game: ^Game) -> rand.Generator {
 
 delete_game :: proc(game: ^Game) {
 	delete(game.shapes)
+	delete(game.projectiles)
 	for group in Control_Group {
 		delete(game.groups[group])
 	}

@@ -1,0 +1,181 @@
+package game
+
+import rl "vendor:raylib"
+
+WINDOW_WIDTH :: 1280
+WINDOW_HEIGHT :: 720
+WINDOW_TITLE :: "SimpleCraft Sim"
+TARGET_FPS :: 60
+DOUBLE_CLICK_INTERVAL :: 0.35
+SELECTION_DRAG_THRESHOLD :: 5.0
+NOTICE_DURATION :: 2.0
+NOTICE_FADE :: 1.2
+PLACEMENT_BLOCKED_TEXT :: "Cannot place shape here"
+CLUSTER_JITTER :: 4
+CLUSTER_PASSES :: 15
+CLUSTER_GAP :: 1
+CONTROL_GROUP_HUD_KEY_FONT :: 16
+CONTROL_GROUP_HUD_COUNT_FONT :: 14
+CONTROL_GROUP_HUD_MARGIN :: 10
+CONTROL_GROUP_HUD_GAP :: 8
+CONTROL_GROUP_HUD_PAD :: 5
+CONTROL_GROUP_HUD_LINE_GAP :: 2
+CONTROL_GROUP_HUD_MIN_WIDTH :: 36
+CONTROL_GROUP_HUD_ICON :: 14
+CONTROL_GROUP_HUD_KEY_MARK :: 10
+CONTROL_GROUP_HUD_CHIP_HEIGHT ::
+	CONTROL_GROUP_HUD_PAD +
+	CONTROL_GROUP_HUD_KEY_FONT +
+	CONTROL_GROUP_HUD_LINE_GAP +
+	CONTROL_GROUP_HUD_COUNT_FONT +
+	CONTROL_GROUP_HUD_PAD
+
+Shape_Type :: enum u16 {
+	Square,
+	Circle,
+	Triangle,
+}
+
+Team :: enum u8 {
+	Player,
+	AI,
+}
+
+Shape_Geometry :: enum u8 {
+	Square,
+	Circle,
+	Triangle,
+}
+
+Control_Group :: enum u8 {
+	One,
+	Two,
+	Three,
+	Four,
+	Five,
+	Six,
+	Seven,
+	Eight,
+	Nine,
+}
+
+CONTROL_GROUP_KEYS := [Control_Group]rl.KeyboardKey {
+	.One   = .ONE,
+	.Two   = .TWO,
+	.Three = .THREE,
+	.Four  = .FOUR,
+	.Five  = .FIVE,
+	.Six   = .SIX,
+	.Seven = .SEVEN,
+	.Eight = .EIGHT,
+	.Nine  = .NINE,
+}
+
+CONTROL_GROUP_NUMPAD_KEYS := [Control_Group]rl.KeyboardKey {
+	.One   = .KP_1,
+	.Two   = .KP_2,
+	.Three = .KP_3,
+	.Four  = .KP_4,
+	.Five  = .KP_5,
+	.Six   = .KP_6,
+	.Seven = .KP_7,
+	.Eight = .KP_8,
+	.Nine  = .KP_9,
+}
+
+CONTROL_GROUP_LABEL := [Control_Group]string {
+	.One   = "1",
+	.Two   = "2",
+	.Three = "3",
+	.Four  = "4",
+	.Five  = "5",
+	.Six   = "6",
+	.Seven = "7",
+	.Eight = "8",
+	.Nine  = "9",
+}
+
+Control_Group_Entry :: struct {
+	group: Control_Group,
+	count: int,
+}
+
+Control_Group_Chip :: struct {
+	group:  Control_Group,
+	count:  int,
+	x:      i32,
+	y:      i32,
+	width:  i32,
+	height: i32,
+}
+
+Shape_Definition :: struct {
+	name:         string,
+	geometry:     Shape_Geometry,
+	size:         f32,
+	move_speed:   f32,
+	default_team: Team,
+	spawn_key:    rl.KeyboardKey,
+}
+
+TEAM_COLOR := [Team]rl.Color {
+	.Player = rl.GREEN,
+	.AI     = rl.BLUE,
+}
+
+SHAPE_DEFINITIONS := [Shape_Type]Shape_Definition {
+	.Square = {
+		name = "Squares",
+		geometry = .Square,
+		size = 20,
+		move_speed = 200,
+		default_team = .Player,
+		spawn_key = .S,
+	},
+	.Circle = {
+		name = "Circles",
+		geometry = .Circle,
+		size = 20,
+		move_speed = 120,
+		default_team = .AI,
+		spawn_key = .C,
+	},
+	.Triangle = {
+		name = "Triangles",
+		geometry = .Triangle,
+		size = 25,
+		move_speed = 150,
+		default_team = .Player,
+		spawn_key = .T,
+	},
+}
+
+Shape :: struct {
+	id:         u32,
+	shape_type: Shape_Type,
+	team:       Team,
+	pos:        rl.Vector2,
+	target:     rl.Vector2,
+	selected:   bool,
+	is_moving:  bool,
+}
+
+Game :: struct {
+	shapes:                 [dynamic]Shape,
+	// Ids stay valid when delete_selected_shapes compacts the array.
+	groups:                 [Control_Group][dynamic]u32,
+	next_shape_id:          u32,
+	selection_start:        rl.Vector2,
+	selecting:              bool,
+	last_click_at:          f64,
+	last_click_shape_index: int,
+	has_last_click:         bool,
+	notice_remaining:       f32,
+}
+
+delete_game :: proc(game: ^Game) {
+	delete(game.shapes)
+	for group in Control_Group {
+		delete(game.groups[group])
+	}
+}

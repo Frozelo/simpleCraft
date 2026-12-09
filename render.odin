@@ -1,0 +1,292 @@
+package game
+
+import "core:fmt"
+import rl "vendor:raylib"
+
+draw :: proc(game: ^Game) {
+	selection: rl.Rectangle
+	if game.selecting {
+		selection = selection_rect(game.selection_start, rl.GetMousePosition())
+		rl.DrawRectangleRec(selection, rl.Fade(rl.SKYBLUE, 0.2))
+	}
+
+	selected := 0
+	pre_selected := 0
+	player_count := 0
+	enemy_count := 0
+	counts: [Shape_Type]int
+	for shape in game.shapes {
+		counts[shape.shape_type] += 1
+
+		color := TEAM_COLOR[shape.team]
+		if shape.team == .Player {
+			player_count += 1
+		} else {
+			enemy_count += 1
+		}
+		if shape.selected {
+			selected += 1
+		}
+		preview :=
+			game.selecting && shape.team == .Player && shape_intersects_rect(shape, selection)
+		if preview {
+			pre_selected += 1
+		}
+
+		draw_shape(shape, color)
+		if preview {
+			draw_shape_outline(shape, rl.ORANGE)
+		} else if shape.team == .Player && shape.selected {
+			draw_shape_outline(shape, rl.GOLD)
+		}
+	}
+
+	if game.selecting {
+		rl.DrawRectangleLinesEx(selection, 1, rl.SKYBLUE)
+	}
+
+	for shape_type in Shape_Type {
+		definition := SHAPE_DEFINITIONS[shape_type]
+		rl.DrawText(
+			fmt.ctprintf("%s: %d", definition.name, counts[shape_type]),
+			10,
+			i32(50 + 20 * int(shape_type)),
+			20,
+			rl.LIGHTGRAY,
+		)
+	}
+
+	rl.DrawText(
+		fmt.ctprintf("Player: %d", player_count),
+		10,
+		i32(50 + 20 * len(Shape_Type)),
+		20,
+		TEAM_COLOR[.Player],
+	)
+	rl.DrawText(
+		fmt.ctprintf("Enemy: %d", enemy_count),
+		10,
+		i32(70 + 20 * len(Shape_Type)),
+		20,
+		TEAM_COLOR[.AI],
+	)
+	rl.DrawText(fmt.ctprintf("Selected: %d", selected), 10, 10, 20, rl.GREEN)
+	rl.DrawText(fmt.ctprintf("PreSelected: %d", pre_selected), 10, 30, 20, rl.GRAY)
+	draw_control_groups(game)
+	draw_notice(game)
+}
+
+dominant_shape_type :: proc(game: ^Game, ids: []u32) -> (shape_type: Shape_Type, ok: bool) {
+	counts: [Shape_Type]int
+	for shape in game.shapes {
+		if !id_list_contains(ids, shape.id) {
+			continue
+		}
+		counts[shape.shape_type] += 1
+	}
+
+	best: Shape_Type
+	best_count := 0
+
+	for shape_type in Shape_Type {
+		if counts[shape_type] > best_count {
+			best = shape_type
+			best_count = counts[shape_type]
+		}
+	}
+
+	return best, best_count > 0
+}
+
+control_group_entries :: proc(game: ^Game) -> [dynamic]Control_Group_Entry {
+	entries: [dynamic]Control_Group_Entry
+	for group in Control_Group {
+		count := len(game.groups[group])
+		if count == 0 {
+			continue
+		}
+		append(&entries, Control_Group_Entry{group = group, count = count})
+	}
+	return entries
+}
+
+layout_control_group_chips :: proc(
+	entries: []Control_Group_Entry,
+	widths: []i32,
+	screen_width, screen_height, reserved_right: i32,
+) -> [dynamic]Control_Group_Chip {
+	chips: [dynamic]Control_Group_Chip
+	if len(entries) == 0 || len(widths) != len(entries) {
+		return chips
+	}
+
+	margin := i32(CONTROL_GROUP_HUD_MARGIN)
+	gap := i32(CONTROL_GROUP_HUD_GAP)
+	height := i32(CONTROL_GROUP_HUD_CHIP_HEIGHT)
+	limit := reserved_right
+	if screen_width - margin < limit {
+		limit = screen_width - margin
+	}
+
+	x := margin
+	y := screen_height - margin - height
+	for entry, i in entries {
+		width := widths[i]
+		if x > margin && x + width > limit {
+			x = margin
+			y -= height + gap
+		}
+		append(
+			&chips,
+			Control_Group_Chip {
+				group = entry.group,
+				count = entry.count,
+				x = x,
+				y = y,
+				width = width,
+				height = height,
+			},
+		)
+		x += width + gap
+	}
+	return chips
+}
+
+draw_control_groups :: proc(game: ^Game) {
+	entries := control_group_entries(game)
+	defer delete(entries)
+	if len(entries) == 0 {
+		return
+	}
+
+	widths := make([]i32, len(entries))
+	defer delete(widths)
+	keys := make([]cstring, len(entries))
+	defer delete(keys)
+	counts := make([]cstring, len(entries))
+	defer delete(counts)
+	pad := i32(CONTROL_GROUP_HUD_PAD)
+	for entry, i in entries {
+		keys[i] = fmt.ctprintf("%s", CONTROL_GROUP_LABEL[entry.group])
+		counts[i] = fmt.ctprintf("%d", entry.count)
+		mark_width := rl.MeasureText(keys[i], CONTROL_GROUP_HUD_KEY_MARK)
+		count_width := rl.MeasureText(counts[i], CONTROL_GROUP_HUD_COUNT_FONT)
+		content := mark_width + 4 + CONTROL_GROUP_HUD_ICON
+		widths[i] = max(content, count_width) + pad * 2
+		if widths[i] < CONTROL_GROUP_HUD_MIN_WIDTH {
+			widths[i] = CONTROL_GROUP_HUD_MIN_WIDTH
+		}
+	}
+
+	screen_width := rl.GetScreenWidth()
+	screen_height := rl.GetScreenHeight()
+	notice_width := rl.MeasureText(fmt.ctprintf("%s", PLACEMENT_BLOCKED_TEXT), 20)
+	// The placement notice is centered on this edge, so the row stops short of it.
+	notice_x := (screen_width - notice_width) / 2
+	chips := layout_control_group_chips(
+		entries[:],
+		widths,
+		screen_width,
+		screen_height,
+		notice_x - CONTROL_GROUP_HUD_GAP,
+	)
+	defer delete(chips)
+
+	for chip, i in chips {
+		shape_type, has_shape := dominant_shape_type(game, game.groups[chip.group][:])
+		draw_control_group_chip(chip, keys[i], counts[i], shape_type, has_shape)
+	}
+}
+
+draw_control_group_chip :: proc(
+	chip: Control_Group_Chip,
+	key, count: cstring,
+	shape_type: Shape_Type,
+	has_shape: bool,
+) {
+	rl.DrawRectangleRounded(
+		{x = f32(chip.x), y = f32(chip.y), width = f32(chip.width), height = f32(chip.height)},
+		0.2,
+		6,
+		{36, 36, 42, 235},
+	)
+
+	key_y := chip.y + CONTROL_GROUP_HUD_PAD
+	rl.DrawText(key, chip.x + CONTROL_GROUP_HUD_PAD, key_y, CONTROL_GROUP_HUD_KEY_MARK, rl.GRAY)
+
+	if has_shape {
+		mark_width := rl.MeasureText(key, CONTROL_GROUP_HUD_KEY_MARK)
+		center := rl.Vector2 {
+			f32(chip.x + CONTROL_GROUP_HUD_PAD + mark_width + 4) + f32(CONTROL_GROUP_HUD_ICON) / 2,
+			f32(key_y) + f32(CONTROL_GROUP_HUD_KEY_FONT) / 2,
+		}
+		draw_shape_icon(center, shape_type, f32(CONTROL_GROUP_HUD_ICON), TEAM_COLOR[.Player])
+	}
+
+	count_width := rl.MeasureText(count, CONTROL_GROUP_HUD_COUNT_FONT)
+	count_x := chip.x + (chip.width - count_width) / 2
+	count_y := key_y + CONTROL_GROUP_HUD_KEY_FONT + CONTROL_GROUP_HUD_LINE_GAP
+	rl.DrawText(count, count_x, count_y, CONTROL_GROUP_HUD_COUNT_FONT, rl.GRAY)
+}
+
+draw_shape_icon :: proc(center: rl.Vector2, shape_type: Shape_Type, size: f32, color: rl.Color) {
+	switch SHAPE_DEFINITIONS[shape_type].geometry {
+	case .Square:
+		rl.DrawRectangleRec(square_rect(center, size), color)
+	case .Circle:
+		rl.DrawCircleV(center, size / 2, color)
+	case .Triangle:
+		v1, v2, v3 := triangle_vertices(center, size)
+		rl.DrawTriangle(v1, v2, v3, color)
+	}
+}
+
+draw_notice :: proc(game: ^Game) {
+	alpha := notice_alpha(game.notice_remaining)
+	if alpha <= 0 {
+		return
+	}
+
+	text := fmt.ctprintf("%s", PLACEMENT_BLOCKED_TEXT)
+	font_size: i32 = 20
+	width := rl.MeasureText(text, font_size)
+	x := (rl.GetScreenWidth() - width) / 2
+	y := rl.GetScreenHeight() - font_size - 24
+	rl.DrawText(text, x, y, font_size, rl.Fade(rl.RED, alpha))
+}
+
+notice_alpha :: proc(remaining: f32) -> f32 {
+	if remaining <= 0 {
+		return 0
+	}
+	if remaining >= NOTICE_FADE {
+		return 1
+	}
+	return remaining / NOTICE_FADE
+}
+
+draw_shape :: proc(shape: Shape, color: rl.Color) {
+	definition := SHAPE_DEFINITIONS[shape.shape_type]
+	switch definition.geometry {
+	case .Square:
+		rl.DrawRectangleRec(square_rect(shape.pos, definition.size), color)
+	case .Circle:
+		rl.DrawCircleV(shape.pos, definition.size / 2, color)
+	case .Triangle:
+		v1, v2, v3 := triangle_vertices(shape.pos, definition.size)
+		rl.DrawTriangle(v1, v2, v3, color)
+	}
+}
+
+draw_shape_outline :: proc(shape: Shape, color: rl.Color) {
+	definition := SHAPE_DEFINITIONS[shape.shape_type]
+	switch definition.geometry {
+	case .Square:
+		rl.DrawRectangleLinesEx(square_rect(shape.pos, definition.size + 4), 2, color)
+	case .Circle:
+		rl.DrawCircleLinesV(shape.pos, definition.size / 2 + 3, color)
+	case .Triangle:
+		v1, v2, v3 := triangle_vertices(shape.pos, definition.size + 4)
+		rl.DrawTriangleLines(v1, v2, v3, color)
+	}
+}

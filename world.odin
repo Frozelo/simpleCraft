@@ -1,0 +1,173 @@
+package game
+
+import "core:log"
+import "core:math"
+import "core:math/rand"
+import rl "vendor:raylib"
+
+advance_notice :: proc(game: ^Game, dt: f32) {
+	if dt <= 0 || game.notice_remaining <= 0 {
+		return
+	}
+	game.notice_remaining = max(0, game.notice_remaining - dt)
+}
+
+show_placement_notice :: proc(game: ^Game) {
+	game.notice_remaining = NOTICE_DURATION
+}
+
+add_shape :: proc(game: ^Game, shape_type: Shape_Type, position: rl.Vector2) {
+	definition := SHAPE_DEFINITIONS[shape_type]
+	shape := Shape {
+		shape_type = shape_type,
+		team       = definition.default_team,
+		pos        = position,
+	}
+	if overlaps_any_shape(game, shape) {
+		show_placement_notice(game)
+		log.infof("shape placement blocked type=%v x=%v y=%v", shape_type, position.x, position.y)
+		return
+	}
+
+	game.next_shape_id += 1
+	shape.id = game.next_shape_id
+	append(&game.shapes, shape)
+	log.infof(
+		"shape created id=%v type=%v team=%v x=%v y=%v",
+		shape.id,
+		shape_type,
+		definition.default_team,
+		position.x,
+		position.y,
+	)
+}
+
+overlaps_any_shape :: proc(game: ^Game, candidate: Shape) -> bool {
+	for existing in game.shapes {
+		if shapes_overlap(candidate, existing) {
+			return true
+		}
+	}
+	return false
+}
+
+delete_selected_shapes :: proc(game: ^Game) {
+	removed: [dynamic]u32
+	defer delete(removed)
+
+	kept := 0
+	for shape, i in game.shapes {
+		if shape.team == .Player && shape.selected {
+			append(&removed, shape.id)
+			continue
+		}
+		if kept != i {
+			game.shapes[kept] = shape
+		}
+		kept += 1
+	}
+	resize(&game.shapes, kept)
+	// Compaction can change indices used to recognize a double click.
+	game.has_last_click = false
+	remove_ids_from_control_groups(game, removed[:])
+}
+
+move_selected_shapes :: proc(game: ^Game, click: rl.Vector2) {
+	indices: [dynamic]int
+	defer delete(indices)
+
+	for shape, i in game.shapes {
+		if shape.team != .Player || !shape.selected {
+			continue
+		}
+		append(&indices, i)
+	}
+	if len(indices) == 0 {
+		return
+	}
+
+	targets := make([]rl.Vector2, len(indices))
+	defer delete(targets)
+
+	for i in 0 ..< len(indices) {
+		angle := rand.float32() * math.TAU
+		length := rand.float32() * CLUSTER_JITTER
+		targets[i] = {click.x + math.cos(angle) * length, click.y + math.sin(angle) * length}
+	}
+
+	for _ in 0 ..< CLUSTER_PASSES {
+		separate_cluster(game, indices[:], targets)
+	}
+
+	center := rl.Vector2{}
+	for point in targets {
+		center.x += point.x
+		center.y += point.y
+	}
+	center.x /= f32(len(targets))
+	center.y /= f32(len(targets))
+
+	for index, i in indices {
+		shape := &game.shapes[index]
+		shape.target = {targets[i].x + (click.x - center.x), targets[i].y + (click.y - center.y)}
+		shape.is_moving = shape.pos != shape.target
+	}
+}
+
+separate_cluster :: proc(game: ^Game, indices: []int, targets: []rl.Vector2) {
+	for a in 0 ..< len(indices) {
+		for b in a + 1 ..< len(indices) {
+			size_a := SHAPE_DEFINITIONS[game.shapes[indices[a]].shape_type].size
+			size_b := SHAPE_DEFINITIONS[game.shapes[indices[b]].shape_type].size
+			min_dist := (size_a + size_b) / 2 + CLUSTER_GAP
+
+			dx := targets[b].x - targets[a].x
+			dy := targets[b].y - targets[a].y
+			dist := math.sqrt(dx * dx + dy * dy)
+			if dist >= min_dist {
+				continue
+			}
+
+			if dist == 0 {
+				angle := rand.float32() * math.TAU
+				dx = math.cos(angle)
+				dy = math.sin(angle)
+				dist = 1
+			}
+
+			push := (min_dist - dist) / 2
+			ux := dx / dist * push
+			uy := dy / dist * push
+			targets[a].x -= ux
+			targets[a].y -= uy
+			targets[b].x += ux
+			targets[b].y += uy
+		}
+	}
+}
+
+advance_shapes :: proc(game: ^Game, dt: f32) {
+	if dt <= 0 {
+		return
+	}
+
+	for &shape in game.shapes {
+		if shape.team != .Player || !shape.is_moving {
+			continue
+		}
+
+		step := SHAPE_DEFINITIONS[shape.shape_type].move_speed * dt
+
+		dx := shape.target.x - shape.pos.x
+		dy := shape.target.y - shape.pos.y
+		distance := rl.Vector2Distance(shape.pos, shape.target)
+		if distance <= step {
+			shape.pos = shape.target
+			shape.is_moving = false
+			continue
+		}
+
+		shape.pos.x += dx / distance * step
+		shape.pos.y += dy / distance * step
+	}
+}

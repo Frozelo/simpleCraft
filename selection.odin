@@ -193,3 +193,12 @@ clear_selection :: proc(game: ^Game) {
 		shape.selected = false
 	}
 }
+
+has_selected_player_units :: proc(game: ^Game) -> bool {
+	for shape in game.shapes {
+		if shape.team == .Player && shape.selected && shape.hp > 0 {
+			return true
+		}
+	}
+	return false
+}

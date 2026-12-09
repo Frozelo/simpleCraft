@@ -33,16 +33,27 @@ draw :: proc(game: ^Game) {
 			pre_selected += 1
 		}
 
-		draw_shape(shape, color)
+		draw_color := rl.WHITE if shape.hit_flash > 0 else color
+		draw_shape(shape, draw_color)
 		if preview {
 			draw_shape_outline(shape, rl.ORANGE)
 		} else if shape.team == .Player && shape.selected {
 			draw_shape_outline(shape, rl.GOLD)
 		}
+
+		def := SHAPE_DEFINITIONS[shape.shape_type]
+		if shape.hp < def.max_hp || (shape.team == .Player && shape.selected) {
+			draw_hp_bar(shape)
+		}
 	}
+
+	draw_projectiles(game)
 
 	if game.selecting {
 		rl.DrawRectangleLinesEx(selection, 1, rl.SKYBLUE)
+	}
+	if game.attack_move_targeting {
+		draw_attack_cursor(rl.GetMousePosition())
 	}
 
 	for shape_type in Shape_Type {
@@ -289,4 +300,42 @@ draw_shape_outline :: proc(shape: Shape, color: rl.Color) {
 		v1, v2, v3 := triangle_vertices(shape.pos, definition.size + 4)
 		rl.DrawTriangleLines(v1, v2, v3, color)
 	}
+}
+
+draw_hp_bar :: proc(shape: Shape) {
+	def := SHAPE_DEFINITIONS[shape.shape_type]
+	if def.max_hp <= 0 {
+		return
+	}
+
+	ratio := clamp(shape.hp / def.max_hp, 0, 1)
+	width := max(def.size, f32(22))
+	x := shape.pos.x - width / 2
+	y := shape.pos.y - def.size / 2 - HP_BAR_OFFSET_Y - HP_BAR_HEIGHT
+
+	rl.DrawRectangleRec({x = x - 1, y = y - 1, width = width + 2, height = HP_BAR_HEIGHT + 2}, {20, 20, 24, 210})
+	fill_color := rl.GREEN
+	if ratio <= 0.25 {
+		fill_color = rl.RED
+	} else if ratio <= 0.5 {
+		fill_color = rl.YELLOW
+	}
+	rl.DrawRectangleRec({x = x, y = y, width = width * ratio, height = HP_BAR_HEIGHT}, fill_color)
+}
+
+draw_projectiles :: proc(game: ^Game) {
+	for proj in game.projectiles {
+		if !proj.alive {
+			continue
+		}
+		rl.DrawCircleV(proj.pos, PROJECTILE_RADIUS, TEAM_COLOR[proj.team])
+		rl.DrawCircleV(proj.pos, PROJECTILE_RADIUS * 0.45, rl.WHITE)
+	}
+}
+
+draw_attack_cursor :: proc(pos: rl.Vector2) {
+	arm: f32 = 10
+	rl.DrawCircleLinesV(pos, 7, rl.RED)
+	rl.DrawLineV({pos.x - arm, pos.y}, {pos.x + arm, pos.y}, rl.RED)
+	rl.DrawLineV({pos.x, pos.y - arm}, {pos.x, pos.y + arm}, rl.RED)
 }

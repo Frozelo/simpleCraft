@@ -59,6 +59,15 @@ CONTROL_GROUP_HUD_CHIP_HEIGHT ::
 	CONTROL_GROUP_HUD_LINE_GAP +
 	CONTROL_GROUP_HUD_COUNT_FONT +
 	CONTROL_GROUP_HUD_PAD
+SELECTION_PANEL_COLS :: 8
+SELECTION_PANEL_ROWS :: 3
+SELECTION_PANEL_MAX_CARDS :: SELECTION_PANEL_COLS * SELECTION_PANEL_ROWS
+SELECTION_PANEL_CARD_SIZE :: 42
+SELECTION_PANEL_CARD_GAP :: 4
+SELECTION_PANEL_PAD :: 8
+SELECTION_PANEL_HEADER_H :: 18
+SELECTION_PANEL_MARGIN :: 10
+SELECTION_PANEL_MIN_WIDTH :: 156
 
 Shape_Type :: enum u16 {
 	Square,
@@ -264,6 +273,21 @@ Control_Group_Chip :: struct {
 	y:      i32,
 	width:  i32,
 	height: i32,
+}
+
+Selection_Panel_Card :: struct {
+	unit_id:    u32,
+	shape_type: Shape_Type,
+	hp:         f32,
+	max_hp:     f32,
+	rect:       rl.Rectangle,
+}
+
+Selection_Panel_Layout :: struct {
+	panel_rect: rl.Rectangle,
+	cards:      [dynamic]Selection_Panel_Card,
+	total:      int,
+	overflow:   int,
 }
 
 Shape_Definition :: struct {

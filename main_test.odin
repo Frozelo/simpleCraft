@@ -1602,6 +1602,131 @@ test_full_match_simulation_runs_without_errors_or_leaks :: proc(t: ^testing.T) {
 	testing.expect(t, game.next_shape_id > 10) // Both sides trained reinforcements.
 }
 
+@(test)
+test_selection_panel_layout_groups_by_type_and_caps_at_max_cards :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	tri := make_shape(.Triangle, .Player, {100, 100}, id = 5)
+	tri.selected = true
+	tri.hp = 30
+	sq2 := make_shape(.Square, .Player, {140, 100}, id = 4)
+	sq2.selected = true
+	sq1 := make_shape(.Square, .Player, {180, 100}, id = 2)
+	sq1.selected = true
+	sq1.hp = 75
+	unselected := make_shape(.Circle, .Player, {220, 100}, id = 3)
+	enemy := make_shape(.Circle, .AI, {260, 100}, id = 1)
+	enemy.selected = true // Must never appear in the player panel.
+	append(&game.shapes, tri, sq2, sq1, unselected, enemy)
+
+	layout := layout_selection_panel(&game, 1280, 720)
+	defer delete_selection_panel_layout(&layout)
+
+	testing.expect_value(t, layout.total, 3)
+	testing.expect_value(t, layout.overflow, 0)
+	if !testing.expect_value(t, len(layout.cards), 3) {
+		return
+	}
+	// Ordered by (shape_type, id): Square#2, Square#4, Triangle#5.
+	testing.expect_value(t, layout.cards[0].unit_id, u32(2))
+	testing.expect_value(t, layout.cards[0].hp, f32(75))
+	testing.expect_value(t, layout.cards[1].unit_id, u32(4))
+	testing.expect_value(t, layout.cards[2].unit_id, u32(5))
+	testing.expect_value(t, layout.cards[2].hp, f32(30))
+
+	// Overflow cap at SELECTION_PANEL_MAX_CARDS (24).
+	for i in 0 ..< 25 {
+		u := make_shape(.Square, .Player, {f32(300 + i * 25), 200}, id = u32(10 + i))
+		u.selected = true
+		append(&game.shapes, u)
+	}
+	big := layout_selection_panel(&game, 1280, 720)
+	defer delete_selection_panel_layout(&big)
+	testing.expect_value(t, big.total, 28)
+	testing.expect_value(t, len(big.cards), SELECTION_PANEL_MAX_CARDS)
+	testing.expect_value(t, big.overflow, 4)
+}
+
+@(test)
+test_selection_panel_click_switches_to_clicked_unit :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	a := make_shape(.Square, .Player, {100, 100}, id = 1)
+	b := make_shape(.Square, .Player, {140, 100}, id = 2)
+	c := make_shape(.Triangle, .Player, {180, 100}, id = 3)
+	a.selected = true
+	b.selected = true
+	c.selected = true
+	append(&game.shapes, a, b, c)
+	game.has_last_click = true
+
+	layout := layout_selection_panel(&game, 1280, 720)
+	defer delete_selection_panel_layout(&layout)
+	if !testing.expect_value(t, len(layout.cards), 3) {
+		return
+	}
+
+	// Click outside panel is not consumed and keeps current selection.
+	testing.expect(t, !selection_panel_click(&game, {10, 10}, 1280, 720, false, false))
+	testing.expect(t, game.shapes[0].selected && game.shapes[1].selected && game.shapes[2].selected)
+
+	// Click on panel header/padding is consumed without clearing selection.
+	pad_point := rl.Vector2{layout.panel_rect.x + 4, layout.panel_rect.y + 4}
+	testing.expect(t, selection_panel_click(&game, pad_point, 1280, 720, false, false))
+	testing.expect(t, game.shapes[0].selected && game.shapes[1].selected && game.shapes[2].selected)
+
+	// Click on second card switches selection exclusively to unit id=2.
+	card_rect := layout.cards[1].rect
+	card_center := rl.Vector2{card_rect.x + card_rect.width * 0.5, card_rect.y + card_rect.height * 0.5}
+	testing.expect(t, selection_panel_click(&game, card_center, 1280, 720, false, false))
+	testing.expect(t, !game.shapes[0].selected)
+	testing.expect(t, game.shapes[1].selected)
+	testing.expect(t, !game.shapes[2].selected)
+	testing.expect(t, !game.has_last_click)
+}
+
+@(test)
+test_selection_panel_shift_and_ctrl_clicks :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	a := make_shape(.Square, .Player, {100, 100}, id = 1)
+	b := make_shape(.Square, .Player, {140, 100}, id = 2)
+	c := make_shape(.Triangle, .Player, {180, 100}, id = 3)
+	a.selected = true
+	b.selected = true
+	c.selected = true
+	append(&game.shapes, a, b, c)
+
+	layout := layout_selection_panel(&game, 1280, 720)
+	defer delete_selection_panel_layout(&layout)
+
+	// Shift+click on card 0 (Square#1) removes only Square#1.
+	c0 := layout.cards[0].rect
+	testing.expect(
+		t,
+		selection_panel_click(&game, {c0.x + 10, c0.y + 10}, 1280, 720, true, false),
+	)
+	testing.expect(t, !game.shapes[0].selected)
+	testing.expect(t, game.shapes[1].selected)
+	testing.expect(t, game.shapes[2].selected)
+
+	// Re-select Square#1 and Ctrl+click on Square card to filter selection to Squares only.
+	game.shapes[0].selected = true
+	testing.expect(
+		t,
+		selection_panel_click(&game, {c0.x + 10, c0.y + 10}, 1280, 720, false, true),
+	)
+	testing.expect(t, game.shapes[0].selected)
+	testing.expect(t, game.shapes[1].selected)
+	testing.expect(t, !game.shapes[2].selected)
+}
+
 release_selection :: proc(game: ^Game, start, end: rl.Vector2, now: f64) {
 	game.selection_start = start
 	game.selecting = true

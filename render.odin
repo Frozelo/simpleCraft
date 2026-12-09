@@ -91,6 +91,7 @@ draw :: proc(game: ^Game) {
 	draw_strategy_hud(game)
 	draw_mode_hud(game)
 	draw_control_groups(game)
+	draw_selection_panel(game)
 	draw_notice(game)
 	draw_match_overlay(game)
 }
@@ -200,14 +201,19 @@ draw_control_groups :: proc(game: ^Game) {
 	screen_width := rl.GetScreenWidth()
 	screen_height := rl.GetScreenHeight()
 	notice_width := rl.MeasureText(fmt.ctprintf("%s", PLACEMENT_BLOCKED_TEXT), 20)
-	// The placement notice is centered on this edge, so the row stops short of it.
-	notice_x := (screen_width - notice_width) / 2
+	// Stop short of the centered placement notice and the bottom selected-units panel.
+	reserved_edge := (screen_width - notice_width) / 2
+	sel_layout := layout_selection_panel(game, screen_width, screen_height)
+	defer delete_selection_panel_layout(&sel_layout)
+	if sel_layout.total > 0 {
+		reserved_edge = min(reserved_edge, i32(sel_layout.panel_rect.x))
+	}
 	chips := layout_control_group_chips(
 		entries[:],
 		widths,
 		screen_width,
 		screen_height,
-		notice_x - CONTROL_GROUP_HUD_GAP,
+		reserved_edge - CONTROL_GROUP_HUD_GAP,
 	)
 	defer delete(chips)
 
@@ -266,12 +272,85 @@ draw_notice :: proc(game: ^Game) {
 		return
 	}
 
+	screen_width := rl.GetScreenWidth()
+	screen_height := rl.GetScreenHeight()
 	text := fmt.ctprintf("%s", PLACEMENT_BLOCKED_TEXT)
 	font_size: i32 = 20
 	width := rl.MeasureText(text, font_size)
-	x := (rl.GetScreenWidth() - width) / 2
-	y := rl.GetScreenHeight() - font_size - 24
+	x := (screen_width - width) / 2
+	y := screen_height - font_size - 24
+
+	sel_layout := layout_selection_panel(game, screen_width, screen_height)
+	defer delete_selection_panel_layout(&sel_layout)
+	if sel_layout.total > 0 {
+		y = min(y, i32(sel_layout.panel_rect.y) - font_size - 10)
+	}
+
 	rl.DrawText(text, x, y, font_size, rl.Fade(rl.RED, alpha))
+}
+
+hp_status_color :: proc(ratio: f32) -> rl.Color {
+	if ratio <= 0.25 {
+		return rl.RED
+	}
+	if ratio <= 0.5 {
+		return rl.YELLOW
+	}
+	return rl.GREEN
+}
+
+draw_selection_panel :: proc(game: ^Game) {
+	screen_width := rl.GetScreenWidth()
+	screen_height := rl.GetScreenHeight()
+	layout := layout_selection_panel(game, screen_width, screen_height)
+	defer delete_selection_panel_layout(&layout)
+	if layout.total == 0 {
+		return
+	}
+
+	rl.DrawRectangleRounded(layout.panel_rect, 0.12, 6, {22, 24, 30, 232})
+	rl.DrawRectangleRoundedLinesEx(layout.panel_rect, 0.12, 6, 1.5, {70, 76, 92, 220})
+
+	header_text: cstring
+	if layout.total == 1 {
+		card := layout.cards[0]
+		header_text = fmt.ctprintf("%v  %d/%d", card.shape_type, int(card.hp), int(card.max_hp))
+	} else if layout.overflow > 0 {
+		header_text = fmt.ctprintf("Units: %d (+%d)", layout.total, layout.overflow)
+	} else {
+		header_text = fmt.ctprintf("Units: %d", layout.total)
+	}
+	header_font: i32 = 13
+	header_w := rl.MeasureText(header_text, header_font)
+	header_x := i32(layout.panel_rect.x) + (i32(layout.panel_rect.width) - header_w) / 2
+	header_y := i32(layout.panel_rect.y) + SELECTION_PANEL_PAD + 1
+	rl.DrawText(header_text, header_x, header_y, header_font, rl.LIGHTGRAY)
+
+	mouse := rl.GetMousePosition()
+	for card in layout.cards {
+		hovered := rl.CheckCollisionPointRec(mouse, card.rect)
+		bg := rl.Color{48, 52, 66, 250} if hovered else rl.Color{32, 34, 42, 240}
+		border := rl.GOLD if hovered else rl.Color{66, 70, 84, 220}
+
+		rl.DrawRectangleRounded(card.rect, 0.16, 4, bg)
+		rl.DrawRectangleRoundedLinesEx(card.rect, 0.16, 4, 1.5 if hovered else 1.0, border)
+
+		ratio := clamp(card.hp / card.max_hp, 0, 1) if card.max_hp > 0 else f32(0)
+		status_color := hp_status_color(ratio)
+
+		icon_center := rl.Vector2 {
+			card.rect.x + card.rect.width * 0.5,
+			card.rect.y + 16,
+		}
+		draw_shape_icon(icon_center, card.shape_type, 18, status_color)
+
+		bar_x := card.rect.x + 4
+		bar_y := card.rect.y + card.rect.height - 9
+		bar_w := card.rect.width - 8
+		bar_h: f32 = 5
+		rl.DrawRectangleRec({bar_x, bar_y, bar_w, bar_h}, {18, 18, 22, 230})
+		rl.DrawRectangleRec({bar_x, bar_y, bar_w * ratio, bar_h}, status_color)
+	}
 }
 
 notice_alpha :: proc(remaining: f32) -> f32 {
@@ -322,13 +401,7 @@ draw_hp_bar :: proc(shape: Shape) {
 	y := shape.pos.y - def.size / 2 - HP_BAR_OFFSET_Y - HP_BAR_HEIGHT
 
 	rl.DrawRectangleRec({x = x - 1, y = y - 1, width = width + 2, height = HP_BAR_HEIGHT + 2}, {20, 20, 24, 210})
-	fill_color := rl.GREEN
-	if ratio <= 0.25 {
-		fill_color = rl.RED
-	} else if ratio <= 0.5 {
-		fill_color = rl.YELLOW
-	}
-	rl.DrawRectangleRec({x = x, y = y, width = width * ratio, height = HP_BAR_HEIGHT}, fill_color)
+	rl.DrawRectangleRec({x = x, y = y, width = width * ratio, height = HP_BAR_HEIGHT}, hp_status_color(ratio))
 }
 
 draw_projectiles :: proc(game: ^Game) {

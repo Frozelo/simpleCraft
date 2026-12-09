@@ -25,10 +25,10 @@ All source files live in a single `package game`:
 - `match.odin` — match lifecycle (`reset_match`, `spawn_strategy_scenario`, `toggle_game_mode`, `check_match_state`) and click markers (`add_click_marker`, `advance_click_markers`).
 - `ai.odin` — strategic AI (`update_ai`) issuing `Train_Unit` and `Attack_Move` commands every `AI_THINK_INTERVAL` (`0.25s`) to contest control points and push Player Base.
 - `world.odin` — fixed-step driver (`advance_frame`, `step_simulation`), shape CRUD (`make_shape`, `add_shape`, `add_shape_for_team`, `overlaps_any_shape`, `delete_selected_shapes`), movement/waypoint following & `Spatial_Grid` separation (`move_selected_shapes`, `issue_move_to_indices`, `separate_cluster`, `advance_shapes`, `apply_separation`), and placement notice timers.
-- `selection.odin` — click/double-click/box/Shift selection, Base selection (`select_player_base`), and control groups `1`–`9`.
+- `selection.odin` — click/double-click/box/Shift selection, Base selection (`select_player_base`), StarCraft-style bottom selected-units panel layout & clicks (`layout_selection_panel`, `selection_panel_click`, `select_shape_by_id`, `deselect_shape_by_id`, `filter_selection_to_type`), and control groups `1`–`9`.
 - `geometry.odin` — point/overlap/rect collision checks, triangle centroid/vertex math, segment crossing, and `selection_rect`.
-- `render.odin` — raylib rendering (`draw`, `draw_tile_map`, `draw_control_points`, `draw_bases`, `draw_shape*`, `draw_hp_bar`, `draw_projectiles`, `draw_click_markers`, `draw_attack_cursor`, `draw_strategy_hud`, `draw_mode_hud`, `draw_control_groups*`, `draw_notice`, `draw_match_overlay`).
-- `main_test.odin` — 59 unit & integration tests covering all subsystems plus a 200-unit stress benchmark and a 600-tick full match test.
+- `render.odin` — raylib rendering (`draw`, `draw_tile_map`, `draw_control_points`, `draw_bases`, `draw_shape*`, `draw_hp_bar`, `draw_projectiles`, `draw_click_markers`, `draw_attack_cursor`, `draw_strategy_hud`, `draw_mode_hud`, `draw_control_groups*`, `draw_selection_panel`, `draw_notice`, `draw_match_overlay`).
+- `main_test.odin` — 62 unit & integration tests covering all subsystems plus a 200-unit stress benchmark and a 600-tick full match test.
 - `README.md` — design philosophy, architectural target, performance principles, and phased RTS roadmap.
 - `TECH_PLAN.md` — iterative technical plan for Playable Prototype v1.0 (Milestones 0–5 complete; Milestone 6 post-v1.0 backlog).
 
@@ -63,7 +63,7 @@ All source files live in a single `package game`:
 
 - **Modes & Match**: Starts in `.Match` (`reset_match` in `main`). `R` restarts cleanly; `F1` toggles `.Match` <-> `.Sandbox`.
 - **Sandbox (`.Sandbox` only)**: `F2` (Square/Player), `F3` (Circle/AI), `F4` (Triangle/Player) at cursor (blocked on unit or wall overlap), `Backspace` deletes selected `.Player` shapes.
-- **Selection**: LMB click (topmost `.Player` shape or Player Base), double-click (all `.Player` of same `Shape_Type`), drag (`> 5px` box select), Shift-additive, `1`–`9` / `Ctrl+1`–`9` control groups, `B` selects Player Base.
+- **Selection**: LMB click (topmost `.Player` shape or Player Base), double-click (all `.Player` of same `Shape_Type`), drag (`> 5px` box select), Shift-additive, `1`–`9` / `Ctrl+1`–`9` control groups, `B` selects Player Base. Bottom-center selected-units panel displays up to `8×3` (24) cards grouped by `(shape_type, id)` with HP status color & HP bar: `LMB` switches to that unit, `Shift+LMB` removes it from selection, `Ctrl+LMB` filters selection to that type.
 - **Base Production (when Player Base selected)**: `Q` Square (`50`), `W` Triangle (`70`), `E` Circle (`80`), `RMB` sets rally point. Trained units auto-`Attack_Move` to rally point.
 - **Unit Commands**: `RMB` on enemy/enemy Base -> `Attack_Target`/`Attack_Base`; `RMB` on ground -> `Move`; `A` + `LMB` -> `Attack_Move` (or `Attack_Target`/`Attack_Base`); `S` -> `Stop`; `Esc` cancels targeting.
 

@@ -98,8 +98,19 @@ collect_input :: proc(game: ^Game) {
 			add_click_marker(game, mouse, .Attack)
 			game.attack_move_targeting = false
 		} else {
-			game.selecting = true
-			game.selection_start = mouse
+			shift := rl.IsKeyDown(.LEFT_SHIFT) || rl.IsKeyDown(.RIGHT_SHIFT)
+			ctrl := rl.IsKeyDown(.LEFT_CONTROL) || rl.IsKeyDown(.RIGHT_CONTROL)
+			if !selection_panel_click(
+				game,
+				mouse,
+				rl.GetScreenWidth(),
+				rl.GetScreenHeight(),
+				shift,
+				ctrl,
+			) {
+				game.selecting = true
+				game.selection_start = mouse
+			}
 		}
 	}
 

@@ -27,6 +27,9 @@ HIT_FLASH_DURATION :: f32(0.08)
 PROJECTILE_RADIUS :: f32(3.5)
 HP_BAR_HEIGHT :: f32(4.0)
 HP_BAR_OFFSET_Y :: f32(6.0)
+AI_THINK_INTERVAL :: f32(0.25)
+CLICK_MARKER_DURATION :: f32(0.35)
+CLICK_MARKER_MAX_RADIUS :: f32(18.0)
 CONTROL_GROUP_HUD_KEY_FONT :: 16
 CONTROL_GROUP_HUD_COUNT_FONT :: 14
 CONTROL_GROUP_HUD_MARGIN :: 10
@@ -84,6 +87,28 @@ Unit_Order :: enum u8 {
 	Move,
 	Attack_Move,
 	Attack_Target,
+}
+
+Game_Mode :: enum u8 {
+	Sandbox,
+	Match,
+}
+
+Match_State :: enum u8 {
+	Playing,
+	Victory,
+	Defeat,
+}
+
+Click_Marker_Kind :: enum u8 {
+	Move,
+	Attack,
+}
+
+Click_Marker :: struct {
+	pos:       rl.Vector2,
+	kind:      Click_Marker_Kind,
+	remaining: f32,
 }
 
 Projectile :: struct {
@@ -188,7 +213,7 @@ SHAPE_DEFINITIONS := [Shape_Type]Shape_Definition {
 		attack_cooldown = 0.8,
 		projectile_speed = 0,
 		default_team = .Player,
-		spawn_key = .S,
+		spawn_key = .F2,
 	},
 	.Circle = {
 		name = "Circles",
@@ -202,7 +227,7 @@ SHAPE_DEFINITIONS := [Shape_Type]Shape_Definition {
 		attack_cooldown = 1.1,
 		projectile_speed = 0,
 		default_team = .AI,
-		spawn_key = .C,
+		spawn_key = .F3,
 	},
 	.Triangle = {
 		name = "Triangles",
@@ -216,7 +241,7 @@ SHAPE_DEFINITIONS := [Shape_Type]Shape_Definition {
 		attack_cooldown = 1.0,
 		projectile_speed = 420,
 		default_team = .Player,
-		spawn_key = .T,
+		spawn_key = .F4,
 	},
 }
 
@@ -239,6 +264,7 @@ Shape :: struct {
 Game :: struct {
 	shapes:                 [dynamic]Shape,
 	projectiles:            [dynamic]Projectile,
+	click_markers:          [dynamic]Click_Marker,
 	// Ids stay valid when delete_selected_shapes or remove_dead_shapes compacts the array.
 	groups:                 [Control_Group][dynamic]u32,
 	next_shape_id:          u32,
@@ -246,6 +272,9 @@ Game :: struct {
 	sim_accumulator:        f32,
 	rng:                    rand.Default_Random_State,
 	rng_initialized:        bool,
+	mode:                   Game_Mode,
+	match_state:            Match_State,
+	ai_think_timer:         f32,
 	commands:               [dynamic]Command,
 	command_unit_ids:       [dynamic]u32,
 	separation_pushes:      [dynamic]rl.Vector2,
@@ -273,6 +302,7 @@ game_rng :: proc(game: ^Game) -> rand.Generator {
 delete_game :: proc(game: ^Game) {
 	delete(game.shapes)
 	delete(game.projectiles)
+	delete(game.click_markers)
 	for group in Control_Group {
 		delete(game.groups[group])
 	}

@@ -25,6 +25,13 @@ advance_frame :: proc(game: ^Game, frame_dt: f32) -> int {
 }
 
 step_simulation :: proc(game: ^Game, dt: f32) {
+	if game.mode == .Match && game.match_state != .Playing {
+		advance_notice(game, dt)
+		advance_click_markers(game, dt)
+		return
+	}
+
+	update_ai(game, dt)
 	process_commands(game)
 	update_combat_targets(game)
 	advance_shapes(game, dt)
@@ -32,7 +39,9 @@ step_simulation :: proc(game: ^Game, dt: f32) {
 	update_attacks(game, dt)
 	advance_projectiles(game, dt)
 	remove_dead_shapes(game)
+	check_match_state(game)
 	advance_notice(game, dt)
+	advance_click_markers(game, dt)
 	game.tick += 1
 }
 

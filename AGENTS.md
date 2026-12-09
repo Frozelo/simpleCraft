@@ -12,12 +12,18 @@ Build outputs (`bin/`, `/simpleCraft`, `*.o`, `*.obj`, `*.exe`) are gitignored.
 
 ## Repository Layout
 
-- `main.odin` — entire game (`package game`): config constants, data definitions, game state, update loop, selection, control groups, movement/cluster separation, geometry/collision, and raylib rendering/HUD.
+All source files live in a single `package game`:
+- `main.odin` — entry point, window lifecycle, and frame loop (`main`, `run`, `update`).
+- `types.odin` — constants, enums, lookup tables (`SHAPE_DEFINITIONS`, `TEAM_COLOR`, `CONTROL_GROUP_*`), core structs (`Shape`, `Game`, HUD chip structs), and `delete_game`.
+- `world.odin` — shape spawning/overlap checks/deletion (`add_shape`, `overlaps_any_shape`, `delete_selected_shapes`), movement & destination clustering (`move_selected_shapes`, `separate_cluster`, `advance_shapes`), and placement notice timers (`advance_notice`, `show_placement_notice`).
+- `selection.odin` — click/double-click/box selection (`finish_selection`, `select_clicked_shape`, `select_shapes`, `shape_at`, `select_*`, `clear_selection`) and control groups (`update_control_groups`, `set_control_group`, `select_control_group`, `remove_ids*`, `id_list_contains`).
+- `geometry.odin` — point/overlap/rect collision checks, triangle centroid/vertex math, segment crossing, and `selection_rect`.
+- `render.odin` — raylib rendering (`draw`, `draw_shape`, `draw_shape_outline`), HUD stats, control group chips (`dominant_shape_type`, `control_group_entries`, `layout_control_group_chips`, `draw_control_groups*`, `draw_shape_icon`), and placement notice (`draw_notice`, `notice_alpha`).
 - `main_test.odin` — unit tests (`@(test)` in `package game`) covering placement, overlap/geometry, selection, Shift-additive selection, double-click tracking, control groups, HUD chip layout, movement, and deletion/compaction.
 - `README.md` — design philosophy, architectural target, performance principles, and phased RTS roadmap.
 - `TECH_PLAN.md` — active iterative technical plan for Playable Prototype v1.0 (Milestones 0–6, structs, invariants, test checklists, and review DoD).
 
-> Stay in a single `package game` (splitting into multiple `.odin` files at Milestone 0) until growth genuinely justifies subpackages (`src/sim`, `src/input`, `src/render`).
+> Stay in a single `package game` until growth genuinely justifies subpackages (`src/sim`, `src/input`, `src/render`).
 
 ## Architecture & Current State vs. Roadmap
 
@@ -30,7 +36,7 @@ Build outputs (`bin/`, `/simpleCraft`, `*.o`, `*.obj`, `*.exe`) are gitignored.
 - **Implemented**: window/loop, 3 unit/shape types, 2 teams (`Player`, `AI`), non-overlapping placement with fading notice, click/double-click/box selection, Shift-additive selection, `1`–`9` control groups with wrapping HUD chips & dominant-type icons, group movement with destination cluster separation, deletion with array compaction and group ID cleanup.
 - **Upcoming roadmap items**: explicit `Command` queue (Phase 4), fixed-timestep loop, spatial partitioning (Phase 6), runtime separation/steering (Phase 7), tile map (Phase 8), A* pathfinding (Phase 9), local avoidance (Phase 10).
 
-## Data Model (`main.odin`)
+## Data Model (`types.odin`)
 
 ### Enums & Definitions
 - `Shape_Type :: enum u16 { Square, Circle, Triangle }`
@@ -123,20 +129,14 @@ Keep this order in mind when adding hotkeys or migrating to the `Command` queue 
    - `finish_selection` queries `rl.IsKeyDown` for Shift (returns `false` headless); tests use the `release_selection` helper for non-Shift flows, and call `select_shapes` / `select_clicked_shape` directly with `add_mode = true` for Shift tests.
    - Tests that touch `game.groups` must use `defer delete_game(&game)`.
 
-## Code Map (`main.odin`)
+## Code Map (`package game`)
 
-- **Constants**: window, input thresholds, notice timing, cluster tuning, HUD chip dimensions
-- **Types & tables**: enums, key/label/color maps, `SHAPE_DEFINITIONS`, `Shape`, `Game`
-- **Lifecycle & loop**: `main`, `delete_game`, `run`, `update`
-- **Selection input**: `finish_selection`, `select_clicked_shape`
-- **Rendering & HUD**: `draw`, `dominant_shape_type`, `control_group_entries`, `layout_control_group_chips`, `draw_control_groups`, `draw_control_group_chip`, `draw_shape_icon`
-- **Placement notice**: `draw_notice`, `notice_alpha`, `advance_notice`, `show_placement_notice`
-- **Shape CRUD**: `add_shape`, `overlaps_any_shape`, `delete_selected_shapes`
-- **Control groups**: `update_control_groups`, `control_group_pressed`, `set_control_group`, `select_control_group`, `remove_ids_from_control_groups`, `remove_ids`, `id_list_contains`
-- **Selection helpers**: `select_shapes`, `shape_at`, `select_shape`, `select_all_shapes_of_type`, `add_shapes_of_type`, `clear_selection`
-- **Movement & clustering**: `move_selected_shapes`, `separate_cluster`, `advance_shapes`
-- **Shape drawing**: `draw_shape`, `draw_shape_outline`
-- **Geometry & collisions**: `shape_contains_point`, `shapes_overlap`, `shape_intersects_rect`, `triangle_*`, `rect_corners`, `segments_cross`, `cross`, `point_segment_distance`, `square_rect`, `selection_rect`
+- **`main.odin`**: `main`, `run`, `update`
+- **`types.odin`**: constants, enums, key/label/color tables, `SHAPE_DEFINITIONS`, `Shape`, `Game`, `delete_game`
+- **`world.odin`**: `advance_notice`, `show_placement_notice`, `add_shape`, `overlaps_any_shape`, `delete_selected_shapes`, `move_selected_shapes`, `separate_cluster`, `advance_shapes`
+- **`selection.odin`**: `finish_selection`, `select_clicked_shape`, `update_control_groups`, `control_group_pressed`, `set_control_group`, `select_control_group`, `remove_ids_from_control_groups`, `remove_ids`, `id_list_contains`, `select_shapes`, `shape_at`, `select_shape`, `select_all_shapes_of_type`, `add_shapes_of_type`, `clear_selection`
+- **`geometry.odin`**: `shape_contains_point`, `shapes_overlap`, `shape_intersects_rect`, `triangle_*`, `rect_corners`, `segments_cross`, `cross`, `point_segment_distance`, `square_rect`, `selection_rect`
+- **`render.odin`**: `draw`, `dominant_shape_type`, `control_group_entries`, `layout_control_group_chips`, `draw_control_groups`, `draw_control_group_chip`, `draw_shape_icon`, `draw_notice`, `notice_alpha`, `draw_shape`, `draw_shape_outline`
 
 ## Workflow & Coding Style
 

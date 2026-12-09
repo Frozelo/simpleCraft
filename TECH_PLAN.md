@@ -18,7 +18,7 @@
 
 | Этап | Название | Игровой / технический результат | Статус |
 | :--- | :--- | :--- | :---: |
-| **0** | Фундамент и декомпозиция | Рабочие `odin run/test`, модульная структура файлов в `package game` | `[ ]` |
+| **0** | Фундамент и декомпозиция | Рабочие `odin run/test`, модульная структура файлов в `package game` | `[~]` |
 | **1** | Ядро симуляции | Fixed timestep 60 Hz, `Command` queue, runtime separation, детерминированный RNG | `[ ]` |
 | **2** | Боевая система и роли | HP, урон, дальний/ближний бой, снаряды, `Attack-Move`, смерть и очистка групп | `[ ]` |
 | **3** | **Playable Milestone #1** | Режим «Тактическая схватка», базовый ИИ, победа/поражение, рестарт `R`, Sandbox `F1` | `[ ]` |
@@ -35,17 +35,17 @@
 
 ### Задачи
 - [ ] Проверить/починить локальную линковку `odin run .` и `odin test .` (сейчас `/usr/lib/odin/vendor/raylib/linux/libraylib.so.600` не совпадает с системным `libraylib.so.620`).
-- [ ] Разложить `main.odin` на файлы внутри `package game`:
+- [x] Разложить `main.odin` на файлы внутри `package game`:
   - `main.odin` — `main`, `run`, `update`
   - `types.odin` — константы, enum-ы, таблицы (`SHAPE_DEFINITIONS`, `TEAM_COLOR`, `CONTROL_GROUP_*`), `Shape`, `Game`, `delete_game`
   - `world.odin` — `add_shape`, `overlaps_any_shape`, `delete_selected_shapes`, `move_selected_shapes`, `separate_cluster`, `advance_shapes`, `advance_notice`, `show_placement_notice`
   - `selection.odin` — выделение (`finish_selection`, `select_clicked_shape`, `select_shapes`, `shape_at`, `select_*`, `clear_selection`) и контрольные группы (`update_control_groups`, `set_control_group`, `select_control_group`, `remove_ids*`, `id_list_contains`)
   - `geometry.odin` — `shape_contains_point`, `shapes_overlap`, `shape_intersects_rect`, `triangle_*`, `rect_corners`, `segments_cross`, `cross`, `point_segment_distance`, `square_rect`, `selection_rect`
   - `render.odin` — `draw`, `draw_shape*`, `draw_control_groups*`, `layout_control_group_chips`, `dominant_shape_type`, `draw_notice`, `notice_alpha`
-- [ ] Обновить `AGENTS.md` под новую структуру файлов.
+- [x] Обновить `AGENTS.md` под новую структуру файлов.
 
 ### Критерии ревью (DoD)
-- [ ] `odin check .` проходит без предупреждений и ошибок.
+- [x] `odin check .` проходит без предупреждений и ошибок.
 - [ ] `odin test .` — все существующие тесты проходят без правок логики тестов.
 - [ ] `odin run .` — поведение в окне полностью идентично до рефакторинга.
 

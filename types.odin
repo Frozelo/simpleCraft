@@ -19,7 +19,10 @@ NOTICE_FADE :: 1.2
 PLACEMENT_BLOCKED_TEXT :: "Cannot place shape here"
 CLUSTER_JITTER :: 4
 CLUSTER_PASSES :: 15
-CLUSTER_GAP :: 1
+CLUSTER_GAP :: 2
+SEPARATION_GAP :: f32(CLUSTER_GAP)
+SEPARATION_STRENGTH :: f32(180.0)
+ARRIVAL_EPSILON :: f32(2.0)
 CONTROL_GROUP_HUD_KEY_FONT :: 16
 CONTROL_GROUP_HUD_COUNT_FONT :: 14
 CONTROL_GROUP_HUD_MARGIN :: 10
@@ -191,6 +194,7 @@ Game :: struct {
 	rng_initialized:        bool,
 	commands:               [dynamic]Command,
 	command_unit_ids:       [dynamic]u32,
+	separation_pushes:      [dynamic]rl.Vector2,
 	selection_start:        rl.Vector2,
 	selecting:              bool,
 	last_click_at:          f64,
@@ -218,4 +222,5 @@ delete_game :: proc(game: ^Game) {
 	}
 	delete(game.commands)
 	delete(game.command_unit_ids)
+	delete(game.separation_pushes)
 }

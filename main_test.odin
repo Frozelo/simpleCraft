@@ -1,5 +1,6 @@
 package game
 
+import "core:math"
 import "core:testing"
 import rl "vendor:raylib"
 
@@ -816,6 +817,33 @@ test_command_enforces_team_isolation :: proc(t: ^testing.T) {
 	step_simulation(&game, FIXED_DT)
 	testing.expect(t, game.shapes[1].is_moving)
 	testing.expect(t, game.shapes[1].pos.x > 100)
+}
+
+@(test)
+test_runtime_separation_pushes_overlapping_units_apart :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game, 7)
+	defer delete_game(&game)
+
+	// Two coincident squares and a third closely overlapping square.
+	append(&game.shapes, Shape{id = 1, shape_type = .Square, team = .Player, pos = {100, 100}})
+	append(&game.shapes, Shape{id = 2, shape_type = .Square, team = .Player, pos = {100, 100}})
+	append(&game.shapes, Shape{id = 3, shape_type = .Square, team = .AI, pos = {105, 100}})
+
+	for _ in 0 ..< 30 {
+		step_simulation(&game, FIXED_DT)
+	}
+
+	min_dist := SHAPE_DEFINITIONS[.Square].size + SEPARATION_GAP
+	for shape in game.shapes {
+		testing.expect(t, !math.is_nan(shape.pos.x) && !math.is_nan(shape.pos.y))
+	}
+	for a in 0 ..< len(game.shapes) {
+		for b in a + 1 ..< len(game.shapes) {
+			dist := rl.Vector2Distance(game.shapes[a].pos, game.shapes[b].pos)
+			testing.expect(t, dist + 0.05 >= min_dist)
+		}
+	}
 }
 
 release_selection :: proc(game: ^Game, start, end: rl.Vector2, now: f64) {

@@ -27,6 +27,7 @@ advance_frame :: proc(game: ^Game, frame_dt: f32) -> int {
 step_simulation :: proc(game: ^Game, dt: f32) {
 	process_commands(game)
 	advance_shapes(game, dt)
+	apply_separation(game, dt)
 	advance_notice(game, dt)
 	game.tick += 1
 }
@@ -192,7 +193,7 @@ advance_shapes :: proc(game: ^Game, dt: f32) {
 		dx := shape.target.x - shape.pos.x
 		dy := shape.target.y - shape.pos.y
 		distance := rl.Vector2Distance(shape.pos, shape.target)
-		if distance <= step {
+		if distance <= max(step, ARRIVAL_EPSILON) {
 			shape.pos = shape.target
 			shape.is_moving = false
 			continue
@@ -200,5 +201,65 @@ advance_shapes :: proc(game: ^Game, dt: f32) {
 
 		shape.pos.x += dx / distance * step
 		shape.pos.y += dy / distance * step
+	}
+}
+
+apply_separation :: proc(game: ^Game, dt: f32) {
+	n := len(game.shapes)
+	if dt <= 0 || n < 2 {
+		return
+	}
+
+	resize(&game.separation_pushes, n)
+	for i in 0 ..< n {
+		game.separation_pushes[i] = {}
+	}
+
+	max_push := SEPARATION_STRENGTH * dt
+	for a in 0 ..< n {
+		size_a := SHAPE_DEFINITIONS[game.shapes[a].shape_type].size
+		pos_a := game.shapes[a].pos
+		for b in a + 1 ..< n {
+			size_b := SHAPE_DEFINITIONS[game.shapes[b].shape_type].size
+			min_dist := (size_a + size_b) / 2 + SEPARATION_GAP
+
+			dx := game.shapes[b].pos.x - pos_a.x
+			dy := game.shapes[b].pos.y - pos_a.y
+			dist_sq := dx * dx + dy * dy
+			if dist_sq >= min_dist * min_dist {
+				continue
+			}
+
+			nx, ny, dist: f32
+			if dist_sq < 1e-8 {
+				angle := rand.float32(game_rng(game)) * math.TAU
+				nx = math.cos(angle)
+				ny = math.sin(angle)
+				dist = 0
+			} else {
+				dist = math.sqrt(dist_sq)
+				nx = dx / dist
+				ny = dy / dist
+			}
+
+			push := min((min_dist - dist) * 0.5, max_push)
+			game.separation_pushes[a].x -= nx * push
+			game.separation_pushes[a].y -= ny * push
+			game.separation_pushes[b].x += nx * push
+			game.separation_pushes[b].y += ny * push
+		}
+	}
+
+	max_push_sq := max_push * max_push
+	for i in 0 ..< n {
+		p := game.separation_pushes[i]
+		mag_sq := p.x * p.x + p.y * p.y
+		if mag_sq > max_push_sq {
+			scale := max_push / math.sqrt(mag_sq)
+			p.x *= scale
+			p.y *= scale
+		}
+		game.shapes[i].pos.x += p.x
+		game.shapes[i].pos.y += p.y
 	}
 }

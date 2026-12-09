@@ -1,11 +1,17 @@
 package game
 
+import "core:math/rand"
 import rl "vendor:raylib"
 
 WINDOW_WIDTH :: 1280
 WINDOW_HEIGHT :: 720
 WINDOW_TITLE :: "SimpleCraft Sim"
 TARGET_FPS :: 60
+SIM_TICK_RATE :: 60
+FIXED_DT :: f32(1.0 / f64(SIM_TICK_RATE))
+MAX_FRAME_DT :: f32(0.1)
+MAX_TICKS_PER_FRAME :: 5
+DEFAULT_SIM_SEED :: u64(1)
 DOUBLE_CLICK_INTERVAL :: 0.35
 SELECTION_DRAG_THRESHOLD :: 5.0
 NOTICE_DURATION :: 2.0
@@ -165,12 +171,28 @@ Game :: struct {
 	// Ids stay valid when delete_selected_shapes compacts the array.
 	groups:                 [Control_Group][dynamic]u32,
 	next_shape_id:          u32,
+	tick:                   u64,
+	sim_accumulator:        f32,
+	rng:                    rand.Default_Random_State,
+	rng_initialized:        bool,
 	selection_start:        rl.Vector2,
 	selecting:              bool,
 	last_click_at:          f64,
 	last_click_shape_index: int,
 	has_last_click:         bool,
 	notice_remaining:       f32,
+}
+
+init_game :: proc(game: ^Game, seed: u64 = DEFAULT_SIM_SEED) {
+	game.rng = rand.create(seed)
+	game.rng_initialized = true
+}
+
+game_rng :: proc(game: ^Game) -> rand.Generator {
+	if !game.rng_initialized {
+		init_game(game, DEFAULT_SIM_SEED)
+	}
+	return rand.default_random_generator(&game.rng)
 }
 
 delete_game :: proc(game: ^Game) {

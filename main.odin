@@ -5,6 +5,7 @@ import rl "vendor:raylib"
 
 main :: proc() {
 	game: Game
+	init_game(&game)
 	defer delete_game(&game)
 	run(&game)
 }
@@ -20,7 +21,8 @@ run :: proc(game: ^Game) {
 	rl.SetTargetFPS(TARGET_FPS)
 
 	for !rl.WindowShouldClose() {
-		update(game, rl.GetFrameTime())
+		collect_input(game)
+		advance_frame(game, rl.GetFrameTime())
 
 		rl.BeginDrawing()
 		rl.ClearBackground(rl.BLACK)
@@ -31,7 +33,7 @@ run :: proc(game: ^Game) {
 	}
 }
 
-update :: proc(game: ^Game, dt: f32) {
+collect_input :: proc(game: ^Game) {
 	for shape_type in Shape_Type {
 		definition := SHAPE_DEFINITIONS[shape_type]
 		if definition.spawn_key != .KEY_NULL && rl.IsKeyPressed(definition.spawn_key) {
@@ -58,6 +60,4 @@ update :: proc(game: ^Game, dt: f32) {
 	if rl.IsMouseButtonPressed(.RIGHT) {
 		move_selected_shapes(game, rl.GetMousePosition())
 	}
-	advance_shapes(game, dt)
-	advance_notice(game, dt)
 }

@@ -714,6 +714,59 @@ test_dominant_shape_type_picks_the_most_common_member :: proc(t: ^testing.T) {
 	testing.expect_value(t, shape_type, Shape_Type.Square)
 }
 
+@(test)
+test_fixed_timestep_accumulator_clamps_and_steps :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	append(&game.shapes, Shape{id = 1, shape_type = .Square, team = .Player, target = {600, 0}, is_moving = true})
+
+	testing.expect_value(t, advance_frame(&game, 0), 0)
+	testing.expect_value(t, game.tick, u64(0))
+
+	// Half a tick stays in the accumulator without stepping yet.
+	testing.expect_value(t, advance_frame(&game, FIXED_DT * 0.5), 0)
+	testing.expect_value(t, game.tick, u64(0))
+
+	// Completing the tick executes exactly one fixed step.
+	testing.expect_value(t, advance_frame(&game, FIXED_DT * 0.6), 1)
+	testing.expect_value(t, game.tick, u64(1))
+	expected_x := SHAPE_DEFINITIONS[.Square].move_speed * FIXED_DT
+	testing.expect(t, abs(game.shapes[0].pos.x - expected_x) < 0.001)
+
+	// Huge frame spike is clamped and capped at MAX_TICKS_PER_FRAME.
+	ticks := advance_frame(&game, 5.0)
+	testing.expect_value(t, ticks, MAX_TICKS_PER_FRAME)
+	testing.expect_value(t, game.tick, u64(1 + MAX_TICKS_PER_FRAME))
+	testing.expect(t, game.sim_accumulator < FIXED_DT)
+}
+
+@(test)
+test_move_cluster_is_deterministic_for_same_seed :: proc(t: ^testing.T) {
+	run_with_seed :: proc(seed: u64) -> [3]rl.Vector2 {
+		game: Game
+		init_game(&game, seed)
+		defer delete_game(&game)
+
+		append(&game.shapes, Shape{id = 1, shape_type = .Square, team = .Player, pos = {10, 10}, selected = true})
+		append(&game.shapes, Shape{id = 2, shape_type = .Triangle, team = .Player, pos = {40, 10}, selected = true})
+		append(&game.shapes, Shape{id = 3, shape_type = .Circle, team = .Player, pos = {70, 10}, selected = true})
+
+		move_selected_shapes(&game, {200, 150})
+		return {game.shapes[0].target, game.shapes[1].target, game.shapes[2].target}
+	}
+
+	first := run_with_seed(42)
+	second := run_with_seed(42)
+	different := run_with_seed(99)
+
+	for i in 0 ..< len(first) {
+		testing.expect_value(t, first[i], second[i])
+	}
+	testing.expect(t, first[0] != different[0] || first[1] != different[1] || first[2] != different[2])
+}
+
 release_selection :: proc(game: ^Game, start, end: rl.Vector2, now: f64) {
 	game.selection_start = start
 	game.selecting = true

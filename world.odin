@@ -5,6 +5,31 @@ import "core:math"
 import "core:math/rand"
 import rl "vendor:raylib"
 
+advance_frame :: proc(game: ^Game, frame_dt: f32) -> int {
+	if frame_dt <= 0 {
+		return 0
+	}
+
+	game.sim_accumulator += min(frame_dt, MAX_FRAME_DT)
+	ticks := 0
+	for game.sim_accumulator >= FIXED_DT && ticks < MAX_TICKS_PER_FRAME {
+		step_simulation(game, FIXED_DT)
+		game.sim_accumulator -= FIXED_DT
+		ticks += 1
+	}
+	if ticks == MAX_TICKS_PER_FRAME && game.sim_accumulator >= FIXED_DT {
+		// Drop excess backlog after hitting the per-frame cap to avoid a spiral of death.
+		game.sim_accumulator = 0
+	}
+	return ticks
+}
+
+step_simulation :: proc(game: ^Game, dt: f32) {
+	advance_shapes(game, dt)
+	advance_notice(game, dt)
+	game.tick += 1
+}
+
 advance_notice :: proc(game: ^Game, dt: f32) {
 	if dt <= 0 || game.notice_remaining <= 0 {
 		return
@@ -89,9 +114,10 @@ move_selected_shapes :: proc(game: ^Game, click: rl.Vector2) {
 	targets := make([]rl.Vector2, len(indices))
 	defer delete(targets)
 
+	gen := game_rng(game)
 	for i in 0 ..< len(indices) {
-		angle := rand.float32() * math.TAU
-		length := rand.float32() * CLUSTER_JITTER
+		angle := rand.float32(gen) * math.TAU
+		length := rand.float32(gen) * CLUSTER_JITTER
 		targets[i] = {click.x + math.cos(angle) * length, click.y + math.sin(angle) * length}
 	}
 
@@ -129,7 +155,7 @@ separate_cluster :: proc(game: ^Game, indices: []int, targets: []rl.Vector2) {
 			}
 
 			if dist == 0 {
-				angle := rand.float32() * math.TAU
+				angle := rand.float32(game_rng(game)) * math.TAU
 				dx = math.cos(angle)
 				dy = math.sin(angle)
 				dist = 1

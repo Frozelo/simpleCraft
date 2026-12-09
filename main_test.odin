@@ -1040,6 +1040,146 @@ test_projectile_cleanup_when_target_dies_mid_flight :: proc(t: ^testing.T) {
 	testing.expect_value(t, game.shapes[1].hp, SHAPE_DEFINITIONS[.Circle].max_hp)
 }
 
+@(test)
+test_reset_match_clears_state_and_spawns_both_teams :: proc(t: ^testing.T) {
+	game: Game
+	defer delete_game(&game)
+
+	// Pollute state before resetting.
+	add_shape(&game, .Square, {50, 50})
+	game.shapes[0].selected = true
+	set_control_group(&game, .One)
+	append(&game.projectiles, Projectile{team = .Player, alive = true})
+	add_click_marker(&game, {10, 10}, .Move)
+	game.tick = 123
+	game.has_last_click = true
+	game.attack_move_targeting = true
+	game.match_state = .Defeat
+
+	reset_match(&game)
+
+	testing.expect_value(t, game.mode, Game_Mode.Match)
+	testing.expect_value(t, game.match_state, Match_State.Playing)
+	testing.expect_value(t, game.tick, u64(0))
+	testing.expect_value(t, len(game.projectiles), 0)
+	testing.expect_value(t, len(game.click_markers), 0)
+	testing.expect_value(t, len(game.commands), 0)
+	testing.expect_value(t, len(game.groups[.One]), 0)
+	testing.expect(t, !game.has_last_click)
+	testing.expect(t, !game.attack_move_targeting)
+
+	player_count := 0
+	ai_count := 0
+	for shape in game.shapes {
+		testing.expect(t, shape.hp > 0)
+		if shape.team == .Player {
+			player_count += 1
+		} else {
+			ai_count += 1
+		}
+	}
+	testing.expect_value(t, player_count, 7)
+	testing.expect_value(t, ai_count, 6)
+	testing.expect_value(t, game.next_shape_id, u32(13))
+}
+
+@(test)
+test_ai_issues_attack_move_command_only_for_ai_units :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	game.mode = .Match
+	game.match_state = .Playing
+	game.ai_think_timer = AI_THINK_INTERVAL
+
+	append(&game.shapes, make_shape(.Square, .Player, {100, 100}, id = 1))
+	append(&game.shapes, make_shape(.Circle, .AI, {500, 100}, id = 2))
+	append(&game.shapes, make_shape(.Triangle, .AI, {540, 100}, id = 3))
+
+	update_ai(&game, AI_THINK_INTERVAL)
+	if !testing.expect_value(t, len(game.commands), 1) {
+		return
+	}
+	cmd := game.commands[0]
+	testing.expect_value(t, cmd.team, Team.AI)
+	testing.expect_value(t, cmd.kind, Command_Kind.Attack_Move)
+	ids := game.command_unit_ids[cmd.unit_start : cmd.unit_start + cmd.unit_count]
+	testing.expect_value(t, len(ids), 2)
+	testing.expect(t, !id_list_contains(ids, 1))
+	testing.expect(t, id_list_contains(ids, 2))
+	testing.expect(t, id_list_contains(ids, 3))
+
+	step_simulation(&game, FIXED_DT)
+	testing.expect_value(t, game.shapes[0].order, Unit_Order.Idle)
+	testing.expect_value(t, game.shapes[1].order, Unit_Order.Attack_Move)
+	testing.expect_value(t, game.shapes[2].order, Unit_Order.Attack_Move)
+	testing.expect(t, game.shapes[1].pos.x < 500)
+}
+
+@(test)
+test_match_state_transitions_to_victory_and_defeat :: proc(t: ^testing.T) {
+	// Victory when all AI units die; simulation freezes afterward.
+	{
+		game: Game
+		init_game(&game)
+		defer delete_game(&game)
+		game.mode = .Match
+		game.match_state = .Playing
+		append(&game.shapes, make_shape(.Square, .Player, {100, 100}, id = 1))
+		append(&game.shapes, make_shape(.Circle, .AI, {500, 100}, id = 2))
+
+		apply_damage(&game.shapes[1], 999)
+		step_simulation(&game, FIXED_DT)
+		testing.expect_value(t, game.match_state, Match_State.Victory)
+		tick_at_victory := game.tick
+
+		step_simulation(&game, FIXED_DT)
+		testing.expect_value(t, game.tick, tick_at_victory)
+	}
+
+	// Defeat when all Player units die.
+	{
+		game: Game
+		init_game(&game)
+		defer delete_game(&game)
+		game.mode = .Match
+		game.match_state = .Playing
+		append(&game.shapes, make_shape(.Square, .Player, {100, 100}, id = 1))
+		append(&game.shapes, make_shape(.Circle, .AI, {500, 100}, id = 2))
+
+		apply_damage(&game.shapes[0], 999)
+		step_simulation(&game, FIXED_DT)
+		testing.expect_value(t, game.match_state, Match_State.Defeat)
+	}
+}
+
+@(test)
+test_sandbox_mode_does_not_end_match :: proc(t: ^testing.T) {
+	game: Game
+	reset_match(&game)
+	defer delete_game(&game)
+
+	toggle_game_mode(&game)
+	testing.expect_value(t, game.mode, Game_Mode.Sandbox)
+	testing.expect_value(t, game.match_state, Match_State.Playing)
+
+	// Eliminate all AI units in Sandbox mode.
+	for &shape in game.shapes {
+		if shape.team == .AI {
+			apply_damage(&shape, 999)
+		}
+	}
+	add_click_marker(&game, {100, 100}, .Move)
+	step_simulation(&game, FIXED_DT)
+	testing.expect_value(t, game.match_state, Match_State.Playing)
+	testing.expect_value(t, game.tick, u64(1))
+	testing.expect_value(t, len(game.click_markers), 1)
+
+	advance_click_markers(&game, CLICK_MARKER_DURATION)
+	testing.expect_value(t, len(game.click_markers), 0)
+}
+
 release_selection :: proc(game: ^Game, start, end: rl.Vector2, now: f64) {
 	game.selection_start = start
 	game.selecting = true

@@ -179,11 +179,12 @@ find_spawn_pos_around_base :: proc(
 		}
 	}
 
-	// Fallback if all rings are crowded: runtime separation will push it free.
-	return {
+	// Fallback if all rings are crowded: keep walkable and in-bounds; separation will resolve overlap.
+	fallback := rl.Vector2 {
 		base.pos.x + math.cos(base_angle) * start_radius,
 		base.pos.y + math.sin(base_angle) * start_radius,
 	}
+	return push_point_out_of_blocked_tiles(game.tile_map, fallback, def.size * 0.5 + 1.0)
 }
 
 spawn_unit_unchecked :: proc(
@@ -196,6 +197,7 @@ spawn_unit_unchecked :: proc(
 	game.next_shape_id += 1
 	shape.id = game.next_shape_id
 	append(&game.shapes, shape)
+	invalidate_spatial_grid(&game.spatial_grid)
 	return shape.id
 }
 

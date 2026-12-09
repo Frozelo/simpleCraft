@@ -29,7 +29,7 @@ draw :: proc(game: ^Game) {
 		} else {
 			enemy_count += 1
 		}
-		if shape.selected {
+		if shape.team == .Player && shape.selected {
 			selected += 1
 		}
 		preview :=
@@ -95,7 +95,7 @@ draw :: proc(game: ^Game) {
 	draw_match_overlay(game)
 }
 
-dominant_shape_type :: proc(game: ^Game, ids: []u32) -> (shape_type: Shape_Type, ok: bool) {
+dominant_shape_type :: proc(game: ^Game, ids: []u32) -> (result: Shape_Type, ok: bool) {
 	counts: [Shape_Type]int
 	for shape in game.shapes {
 		if !id_list_contains(ids, shape.id) {

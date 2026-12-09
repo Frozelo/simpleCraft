@@ -115,7 +115,7 @@ find_nearest_walkable_tile :: proc(m: Tile_Map, start_tx, start_ty: int) -> (int
 	return 0, 0, false
 }
 
-has_line_of_sight :: proc(m: Tile_Map, a, b: rl.Vector2, clearance: f32 = 10.0) -> bool {
+has_line_of_sight :: proc(m: Tile_Map, a, b: rl.Vector2, clearance: f32 = 13.0) -> bool {
 	if !tile_map_active(m) {
 		return true
 	}

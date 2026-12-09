@@ -9,6 +9,7 @@ reset_match :: proc(game: ^Game, seed: u64 = DEFAULT_SIM_SEED) {
 	clear(&game.commands)
 	clear(&game.command_unit_ids)
 	clear(&game.control_points)
+	invalidate_spatial_grid(&game.spatial_grid)
 	for team in Team {
 		clear(&game.bases[team].queue)
 		game.bases[team].active = false

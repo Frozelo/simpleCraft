@@ -10,7 +10,11 @@ delete_spatial_grid :: proc(grid: ^Spatial_Grid) {
 	delete(grid.entries)
 	grid.width = 0
 	grid.height = 0
-	grid.built_len = 0
+	grid.built_len = -1
+}
+
+invalidate_spatial_grid :: proc(grid: ^Spatial_Grid) {
+	grid.built_len = -1
 }
 
 spatial_grid_active :: proc(grid: Spatial_Grid, shape_count: int) -> bool {

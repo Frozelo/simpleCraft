@@ -219,7 +219,14 @@ update_combat_targets :: proc(game: ^Game) {
 			shape.path_index = 0
 			shape.is_moving = false
 			shape.order = .Idle
-		case .Idle, .Move:
+		case .Idle:
+			if shape.is_moving {
+				shape.target = shape.pos
+				shape.path_len = 0
+				shape.path_index = 0
+				shape.is_moving = false
+			}
+		case .Move:
 		}
 	}
 }
@@ -389,6 +396,7 @@ remove_dead_shapes :: proc(game: ^Game) {
 	}
 
 	resize(&game.shapes, kept)
+	invalidate_spatial_grid(&game.spatial_grid)
 	// Compaction can change indices used to recognize a double click.
 	game.has_last_click = false
 	remove_ids_from_control_groups(game, removed[:])

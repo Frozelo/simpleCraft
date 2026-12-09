@@ -114,6 +114,7 @@ add_shape_for_team :: proc(
 	game.next_shape_id += 1
 	shape.id = game.next_shape_id
 	append(&game.shapes, shape)
+	invalidate_spatial_grid(&game.spatial_grid)
 	log.infof(
 		"shape created id=%v type=%v team=%v x=%v y=%v",
 		shape.id,
@@ -126,6 +127,26 @@ add_shape_for_team :: proc(
 }
 
 overlaps_any_shape :: proc(game: ^Game, candidate: Shape) -> bool {
+	if spatial_grid_active(game.spatial_grid, len(game.shapes)) {
+		// Conservative query radius covering the largest shape (Triangle size 25).
+		query_r := SHAPE_DEFINITIONS[candidate.shape_type].size + 25.0
+		min_cx, max_cx, min_cy, max_cy := spatial_cell_range(game.spatial_grid, candidate.pos, query_r)
+		for cy in min_cy ..= max_cy {
+			row := cy * game.spatial_grid.width
+			for cx in min_cx ..= max_cx {
+				cell := row + cx
+				start := game.spatial_grid.offsets[cell]
+				end := game.spatial_grid.offsets[cell + 1]
+				for idx in game.spatial_grid.entries[start:end] {
+					if shapes_overlap(candidate, game.shapes[idx]) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+
 	for existing in game.shapes {
 		if shapes_overlap(candidate, existing) {
 			return true
@@ -150,6 +171,7 @@ delete_selected_shapes :: proc(game: ^Game) {
 		kept += 1
 	}
 	resize(&game.shapes, kept)
+	invalidate_spatial_grid(&game.spatial_grid)
 	// Compaction can change indices used to recognize a double click.
 	game.has_last_click = false
 	remove_ids_from_control_groups(game, removed[:])

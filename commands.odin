@@ -144,6 +144,9 @@ process_commands :: proc(game: ^Game) {
 				shape.target_kind = .Unit
 				shape.target_id = cmd.target_id
 				shape.target = target_pos
+				shape.path_len = 0
+				shape.path_index = 0
+				shape.repath_timer = 0
 				shape.is_moving = !in_attack_range(shape^, game.shapes[target_idx])
 			}
 		case .Attack_Base:
@@ -157,6 +160,9 @@ process_commands :: proc(game: ^Game) {
 				shape.target_kind = .Base
 				shape.target_id = 0
 				shape.target = target_base.pos
+				shape.path_len = 0
+				shape.path_index = 0
+				shape.repath_timer = 0
 				shape.is_moving = !in_attack_range_of_base(shape^, target_base)
 			}
 		case .Train_Unit, .Set_Rally:

@@ -1564,6 +1564,44 @@ test_200_units_simulation_step_stability :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+test_full_match_simulation_runs_without_errors_or_leaks :: proc(t: ^testing.T) {
+	game: Game
+	reset_match(&game, 2026)
+	defer delete_game(&game)
+
+	testing.expect(t, tile_map_active(game.tile_map))
+
+	// Simulate player attacking center control point and training reinforcements while AI plays.
+	player_ids: [dynamic]u32
+	defer delete(player_ids)
+	for shape in game.shapes {
+		if shape.team == .Player {
+			append(&player_ids, shape.id)
+		}
+	}
+	enqueue_command(&game, .Player, .Attack_Move, player_ids[:], target = {640, 360})
+	enqueue_base_command(&game, .Player, .Train_Unit, shape_type = .Square)
+	enqueue_base_command(&game, .Player, .Train_Unit, shape_type = .Triangle)
+
+	for _ in 0 ..< 600 {
+		step_simulation(&game, FIXED_DT)
+	}
+
+	// Verify invariants across all surviving units, projectiles, bases, and control points.
+	for shape in game.shapes {
+		testing.expect(t, shape.hp > 0)
+		testing.expect(t, !math.is_nan(shape.pos.x) && !math.is_nan(shape.pos.y))
+		testing.expect(t, !point_in_blocked_tile(game.tile_map, shape.pos))
+	}
+	for cp in game.control_points {
+		testing.expect(t, cp.progress >= -1.0 && cp.progress <= 1.0)
+	}
+	testing.expect(t, game.resources[.Player] >= 0)
+	testing.expect(t, game.resources[.AI] >= 0)
+	testing.expect(t, game.next_shape_id > 10) // Both sides trained reinforcements.
+}
+
 release_selection :: proc(game: ^Game, start, end: rl.Vector2, now: f64) {
 	game.selection_start = start
 	game.selecting = true

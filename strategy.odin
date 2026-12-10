@@ -69,7 +69,11 @@ team_income_rate :: proc(game: ^Game, team: Team) -> f32 {
 	if !base_is_alive(game.bases[team]) {
 		return 0
 	}
-	return BASE_INCOME_PER_SEC + f32(count_owned_points(game, team)) * POINT_INCOME_PER_SEC
+	rate := BASE_INCOME_PER_SEC + f32(count_owned_points(game, team)) * POINT_INCOME_PER_SEC
+	if team == .AI {
+		rate *= ai_difficulty_params(effective_settings(game).ai_difficulty).income_mult
+	}
+	return rate
 }
 
 update_control_points :: proc(game: ^Game, dt: f32) {
@@ -204,6 +208,12 @@ spawn_unit_unchecked :: proc(
 update_bases :: proc(game: ^Game, dt: f32) {
 	if dt <= 0 {
 		return
+	}
+
+	if !base_is_alive(game.bases[.Player]) {
+		for group in Control_Group {
+			game.group_bases[group] = false
+		}
 	}
 
 	for team in Team {

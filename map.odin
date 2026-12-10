@@ -151,17 +151,23 @@ push_point_out_of_blocked_tiles :: proc(m: Tile_Map, pos: rl.Vector2, radius: f3
 	return p
 }
 
-// Symmetrical 3-lane arena with cover walls around the 3 control points.
+// Wide symmetrical 3-lane arena with flanking cover walls around the 3 control points.
 init_arena_map :: proc(m: ^Tile_Map) {
 	init_tile_map(m, MAP_DEFAULT_WIDTH, MAP_DEFAULT_HEIGHT)
 
-	// Left cover pillars (x = 12..13) and mirrored right pillars (x = 26..27).
-	set_tile_rect_blocked(m, 12, 5, 13, 8, true)
-	set_tile_rect_blocked(m, 26, 5, 27, 8, true)
-	set_tile_rect_blocked(m, 12, 14, 13, 17, true)
-	set_tile_rect_blocked(m, 26, 14, 27, 17, true)
+	// West and East lane cover bastions (x = 20..22 and x = 49..51).
+	set_tile_rect_blocked(m, 20, 6, 22, 11, true)
+	set_tile_rect_blocked(m, 49, 6, 51, 11, true)
+	set_tile_rect_blocked(m, 20, 22, 22, 27, true)
+	set_tile_rect_blocked(m, 49, 22, 51, 27, true)
+
+	// Outer flank pillars along the north and south corridors.
+	set_tile_rect_blocked(m, 27, 3, 28, 4, true)
+	set_tile_rect_blocked(m, 43, 3, 44, 4, true)
+	set_tile_rect_blocked(m, 27, 29, 28, 30, true)
+	set_tile_rect_blocked(m, 43, 29, 44, 30, true)
 
 	// Center lane dividers between top/mid and mid/bottom control points.
-	set_tile_rect_blocked(m, 19, 7, 20, 8, true)
-	set_tile_rect_blocked(m, 19, 14, 20, 15, true)
+	set_tile_rect_blocked(m, 35, 10, 36, 12, true)
+	set_tile_rect_blocked(m, 35, 21, 36, 23, true)
 }

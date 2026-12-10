@@ -1333,8 +1333,8 @@ test_strategic_ai_trains_units_and_targets_points :: proc(t: ^testing.T) {
 		}
 		if cmd.kind == .Attack_Move {
 			has_attack_move = true
-			// Should target one of the neutral control points (x == 640).
-			testing.expect_value(t, cmd.target.x, f32(640))
+			// Should target one of the neutral control points on the center line.
+			testing.expect_value(t, cmd.target.x, game.control_points[0].pos.x)
 		}
 	}
 	testing.expect(t, has_train)
@@ -1537,8 +1537,8 @@ test_200_units_simulation_step_stability :: proc(t: ^testing.T) {
 	for i in 0 ..< 100 {
 		col := i % 5
 		row := i / 5
-		p_pos := rl.Vector2{60 + f32(col) * 28, 50 + f32(row) * 30}
-		a_pos := rl.Vector2{1100 + f32(col) * 28, 50 + f32(row) * 30}
+		p_pos := rl.Vector2{80 + f32(col) * 28, 120 + f32(row) * 40}
+		a_pos := rl.Vector2{2060 + f32(col) * 28, 120 + f32(row) * 40}
 		p_id := spawn_unit_unchecked(&game, types[i % 3], .Player, p_pos)
 		a_id := spawn_unit_unchecked(&game, types[i % 3], .AI, a_pos)
 		append(&player_ids, p_id)
@@ -1546,8 +1546,9 @@ test_200_units_simulation_step_stability :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(game.shapes), 200)
 
-	enqueue_command(&game, .Player, .Attack_Move, player_ids[:], target = {640, 360})
-	enqueue_command(&game, .AI, .Attack_Move, ai_ids[:], target = {640, 360})
+	center := rl.Vector2{f32(MAP_DEFAULT_WIDTH) * TILE_SIZE * 0.5, f32(MAP_DEFAULT_HEIGHT) * TILE_SIZE * 0.5}
+	enqueue_command(&game, .Player, .Attack_Move, player_ids[:], target = center)
+	enqueue_command(&game, .AI, .Attack_Move, ai_ids[:], target = center)
 
 	start_tick := time.tick_now()
 	for _ in 0 ..< 120 {
@@ -1580,7 +1581,7 @@ test_full_match_simulation_runs_without_errors_or_leaks :: proc(t: ^testing.T) {
 			append(&player_ids, shape.id)
 		}
 	}
-	enqueue_command(&game, .Player, .Attack_Move, player_ids[:], target = {640, 360})
+	enqueue_command(&game, .Player, .Attack_Move, player_ids[:], target = game.control_points[1].pos)
 	enqueue_base_command(&game, .Player, .Train_Unit, shape_type = .Square)
 	enqueue_base_command(&game, .Player, .Train_Unit, shape_type = .Triangle)
 
@@ -1725,6 +1726,417 @@ test_selection_panel_shift_and_ctrl_clicks :: proc(t: ^testing.T) {
 	testing.expect(t, game.shapes[0].selected)
 	testing.expect(t, game.shapes[1].selected)
 	testing.expect(t, !game.shapes[2].selected)
+}
+
+@(test)
+test_all_levels_spawn_valid_and_connected :: proc(t: ^testing.T) {
+	game: Game
+	defer delete_game(&game)
+
+	for level in Level_Id {
+		start_level(&game, level, .Match)
+		testing.expect_value(t, game.active_level, level)
+		testing.expect_value(t, game.screen, Screen_State.Playing)
+		testing.expect(t, base_is_alive(game.bases[.Player]), "player base should be alive")
+		testing.expect(t, base_is_alive(game.bases[.AI]), "AI base should be alive")
+		testing.expect(
+			t,
+			!point_in_blocked_tile(game.tile_map, game.bases[.Player].pos),
+			"player base should not be in a wall",
+		)
+		testing.expect(
+			t,
+			!point_in_blocked_tile(game.tile_map, game.bases[.AI].pos),
+			"AI base should not be in a wall",
+		)
+		testing.expect_value(t, len(game.control_points), LEVEL_DEFINITIONS[level].point_count)
+
+		player_units := 0
+		ai_units := 0
+		for shape in game.shapes {
+			testing.expect(
+				t,
+				!shape_overlaps_blocked_tiles(game.tile_map, shape),
+				"starting unit should not overlap blocked tiles",
+			)
+			if shape.team == .Player {
+				player_units += 1
+			} else {
+				ai_units += 1
+			}
+		}
+		testing.expect(t, player_units >= 5, "level should spawn player squad")
+		testing.expect(t, ai_units >= 5, "level should spawn AI squad")
+
+		waypoints: [MAX_PATH_WAYPOINTS]rl.Vector2
+		for cp in game.control_points {
+			testing.expect(
+				t,
+				!point_in_blocked_tile(game.tile_map, cp.pos),
+				"control point should sit on a walkable tile",
+			)
+			path_len := find_path(
+				&game.pathfinder,
+				game.tile_map,
+				game.bases[.Player].rally_point,
+				cp.pos,
+				&waypoints,
+			)
+			testing.expect(t, path_len > 0, "player rally should reach every control point")
+		}
+
+		cross_len := find_path(
+			&game.pathfinder,
+			game.tile_map,
+			game.bases[.Player].rally_point,
+			game.bases[.AI].rally_point,
+			&waypoints,
+		)
+		testing.expect(t, cross_len > 0, "player rally should reach AI rally")
+
+		for _ in 0 ..< 60 {
+			step_simulation(&game, FIXED_DT)
+		}
+		for shape in game.shapes {
+			testing.expect(
+				t,
+				!math.is_nan(shape.pos.x) && !math.is_nan(shape.pos.y),
+				"unit positions should stay finite",
+			)
+		}
+	}
+}
+
+@(test)
+test_settings_affect_economy_speed_and_starting_energy :: proc(t: ^testing.T) {
+	game: Game
+	defer delete_game(&game)
+
+	start_level(&game, .Arena, .Match)
+	normal_ai_income := team_income_rate(&game, .AI)
+	normal_player_income := team_income_rate(&game, .Player)
+
+	game.settings.ai_difficulty = .Easy
+	easy_ai_income := team_income_rate(&game, .AI)
+	testing.expect(t, easy_ai_income < normal_ai_income, "Easy AI should earn less than Normal")
+	testing.expect_value(t, team_income_rate(&game, .Player), normal_player_income)
+
+	game.settings.ai_difficulty = .Hard
+	hard_ai_income := team_income_rate(&game, .AI)
+	testing.expect(t, hard_ai_income > normal_ai_income, "Hard AI should earn more than Normal")
+
+	game.settings.starting_energy = .High
+	reset_match(&game)
+	testing.expect_value(t, game.resources[.Player], f32(220))
+	testing.expect_value(t, game.resources[.AI], f32(220))
+
+	game.settings.starting_energy = .Low
+	reset_match(&game)
+	testing.expect_value(t, game.resources[.Player], f32(80))
+
+	game.settings.game_speed = .Normal
+	normal_ticks := advance_frame(&game, FIXED_DT * 2)
+	testing.expect_value(t, normal_ticks, 2)
+
+	game.settings.game_speed = .Very_Fast
+	fast_ticks := advance_frame(&game, FIXED_DT * 2)
+	testing.expect_value(t, fast_ticks, 4)
+
+	game.settings.color_palette = .High_Contrast
+	testing.expect_value(t, team_color(&game, .Player), PALETTE_TEAM_COLORS[.High_Contrast][.Player])
+	testing.expect_value(t, team_color(&game, .AI), PALETTE_TEAM_COLORS[.High_Contrast][.AI])
+}
+
+@(test)
+test_menu_navigation_and_simulation_freeze :: proc(t: ^testing.T) {
+	game: Game
+	defer delete_game(&game)
+
+	enter_main_menu(&game)
+	testing.expect_value(t, game.screen, Screen_State.Main_Menu)
+	testing.expect_value(t, advance_frame(&game, FIXED_DT * 3), 0)
+	testing.expect_value(t, game.tick, u64(0))
+
+	rect_center :: proc(r: rl.Rectangle) -> rl.Vector2 {
+		return {r.x + r.width * 0.5, r.y + r.height * 0.5}
+	}
+
+	// Click "SELECT LEVEL" on Main Menu.
+	_, main_btns := layout_main_menu_buttons(1280, 720)
+	testing.expect(t, handle_menu_click(&game, rect_center(main_btns[1].rect), 1280, 720))
+	testing.expect_value(t, game.screen, Screen_State.Level_Select)
+
+	// Pick Twin Bridges card, then click "PLAY LEVEL".
+	_, cards, lvl_btns := layout_level_select(1280, 720)
+	testing.expect(t, handle_menu_click(&game, rect_center(cards[1].rect), 1280, 720))
+	testing.expect_value(t, game.selected_level, Level_Id.Twin_Bridges)
+	testing.expect(t, handle_menu_click(&game, rect_center(lvl_btns[2].rect), 1280, 720))
+	testing.expect_value(t, game.screen, Screen_State.Playing)
+	testing.expect_value(t, game.active_level, Level_Id.Twin_Bridges)
+	testing.expect_value(t, advance_frame(&game, FIXED_DT * 2), 2)
+
+	// Pause freezes simulation; open Settings, cycle AI Difficulty, reset defaults, go back.
+	toggle_pause(&game)
+	testing.expect_value(t, game.screen, Screen_State.Pause)
+	testing.expect_value(t, advance_frame(&game, FIXED_DT * 2), 0)
+
+	_, pause_btns := layout_pause_menu(1280, 720)
+	testing.expect(t, handle_menu_click(&game, rect_center(pause_btns[3].rect), 1280, 720))
+	testing.expect_value(t, game.screen, Screen_State.Settings)
+
+	_, rows, set_btns := layout_settings(1280, 720)
+	testing.expect(t, handle_menu_click(&game, rect_center(rows[0].next_rect), 1280, 720))
+	testing.expect_value(t, game.settings.ai_difficulty, AI_Difficulty.Hard)
+	testing.expect(t, handle_menu_click(&game, rect_center(set_btns[0].rect), 1280, 720))
+	testing.expect_value(t, game.settings.ai_difficulty, AI_Difficulty.Normal)
+	testing.expect(t, handle_menu_click(&game, rect_center(set_btns[1].rect), 1280, 720))
+	testing.expect_value(t, game.screen, Screen_State.Pause)
+
+	// Previewing another level from Pause and clicking Back keeps active level intact.
+	testing.expect(t, handle_menu_click(&game, rect_center(pause_btns[2].rect), 1280, 720))
+	testing.expect_value(t, game.screen, Screen_State.Level_Select)
+	testing.expect(t, handle_menu_click(&game, rect_center(cards[2].rect), 1280, 720))
+	testing.expect_value(t, game.selected_level, Level_Id.Crossroads)
+	testing.expect(t, handle_menu_click(&game, rect_center(lvl_btns[0].rect), 1280, 720))
+	testing.expect_value(t, game.screen, Screen_State.Pause)
+	testing.expect_value(t, game.selected_level, Level_Id.Twin_Bridges)
+	testing.expect_value(t, game.active_level, Level_Id.Twin_Bridges)
+}
+
+@(test)
+test_victory_overlay_next_level_button :: proc(t: ^testing.T) {
+	game: Game
+	defer delete_game(&game)
+
+	start_level(&game, .Arena, .Match)
+	game.match_state = .Victory
+
+	btns, count := layout_match_overlay_buttons(&game, 1280, 720)
+	testing.expect_value(t, count, 3)
+	testing.expect_value(t, btns[1].action, Menu_Action.Next_Level)
+
+	next_center := rl.Vector2 {
+		btns[1].rect.x + btns[1].rect.width * 0.5,
+		btns[1].rect.y + btns[1].rect.height * 0.5,
+	}
+	testing.expect(t, handle_menu_click(&game, next_center, 1280, 720))
+	testing.expect_value(t, game.active_level, Level_Id.Twin_Bridges)
+	testing.expect_value(t, game.match_state, Match_State.Playing)
+
+	start_level(&game, .Crossroads, .Match)
+	game.match_state = .Victory
+	_, last_count := layout_match_overlay_buttons(&game, 1280, 720)
+	testing.expect_value(t, last_count, 2)
+}
+
+@(test)
+test_unit_facing_attack_flash_and_visual_style :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	// Default visual style is Tactical with role-based dummy names; toggling switches to Classic.
+	testing.expect_value(t, effective_settings(&game).visual_style, Visual_Style.Tactical)
+	testing.expect_value(t, unit_display_name(&game, .Square), "Striker")
+	testing.expect_value(t, unit_display_name(&game, .Circle), "Tank")
+	testing.expect_value(t, unit_display_name(&game, .Triangle), "Ranger")
+
+	cycle_setting(&game, .Visual_Style, 1)
+	testing.expect_value(t, game.settings.visual_style, Visual_Style.Classic)
+	testing.expect_value(t, unit_display_name(&game, .Square), "Square")
+	testing.expect_value(t, unit_display_name(&game, .Triangle, plural = true), "Triangles")
+
+	// Player spawns facing right (0), AI spawns facing left (PI).
+	ranger := make_shape(.Triangle, .Player, {100, 100}, id = 1)
+	enemy := make_shape(.Circle, .AI, {100, 200}, id = 2)
+	testing.expect(t, abs(ranger.facing) < 1e-4, "player unit should start facing right")
+	testing.expect(t, abs(enemy.facing - math.PI) < 1e-4, "AI unit should start facing left")
+
+	// Moving downward rotates facing to +PI/2.
+	ranger.target = {100, 140}
+	ranger.is_moving = true
+	append(&game.shapes, ranger, enemy)
+	advance_shapes(&game, FIXED_DT)
+	testing.expect(
+		t,
+		abs(game.shapes[0].facing - math.PI * 0.5) < 1e-3,
+		"unit facing should follow movement direction",
+	)
+
+	// Firing at an enemy above rotates facing to -PI/2, triggers attack_flash, and sets projectile prev_pos.
+	game.shapes[0].is_moving = false
+	game.shapes[0].pos = {200, 200}
+	game.shapes[1].pos = {200, 100}
+	game.shapes[0].order = .Attack_Target
+	game.shapes[0].target_kind = .Unit
+	game.shapes[0].target_id = 2
+
+	update_attacks(&game, FIXED_DT)
+	testing.expect(
+		t,
+		abs(game.shapes[0].facing + math.PI * 0.5) < 1e-3,
+		"unit facing should turn toward target when attacking",
+	)
+	testing.expect_value(t, game.shapes[0].attack_flash, ATTACK_FLASH_DURATION)
+	if !testing.expect_value(t, len(game.projectiles), 1) {
+		return
+	}
+	testing.expect_value(t, game.projectiles[0].prev_pos, game.shapes[0].pos)
+
+	// Stepping projectile moves pos while retaining prev_pos for tracer rendering, and attack_flash decays.
+	advance_projectiles(&game, FIXED_DT)
+	testing.expect(t, game.projectiles[0].pos.y < game.projectiles[0].prev_pos.y)
+	update_attacks(&game, ATTACK_FLASH_DURATION)
+	testing.expect_value(t, game.shapes[0].attack_flash, f32(0))
+}
+
+@(test)
+test_production_panel_layout_and_clicks :: proc(t: ^testing.T) {
+	game: Game
+	defer delete_game(&game)
+
+	start_level(&game, .Arena, .Match)
+	game.resources[.Player] = 300
+
+	// Hidden until Player Base is selected.
+	hidden := layout_production_panel(&game, 1280, 720)
+	testing.expect(t, !hidden.visible)
+
+	select_player_base(&game)
+	layout := layout_production_panel(&game, 1280, 720)
+	if !testing.expect(t, layout.visible) {
+		return
+	}
+	testing.expect_value(t, layout.buttons[0].shape_type, Shape_Type.Square)
+	testing.expect_value(t, layout.buttons[0].hotkey, cstring("Q"))
+	testing.expect_value(t, layout.buttons[1].shape_type, Shape_Type.Triangle)
+	testing.expect_value(t, layout.buttons[1].hotkey, cstring("W"))
+	testing.expect_value(t, layout.buttons[2].shape_type, Shape_Type.Circle)
+	testing.expect_value(t, layout.buttons[2].hotkey, cstring("E"))
+
+	// Click outside panel is not consumed.
+	testing.expect(t, !production_panel_click(&game, {20, 20}, 1280, 720))
+
+	// Click panel header padding is consumed without queuing a unit.
+	pad_pt := rl.Vector2{layout.panel_rect.x + 6, layout.panel_rect.y + 6}
+	testing.expect(t, production_panel_click(&game, pad_pt, 1280, 720))
+	testing.expect_value(t, len(game.commands), 0)
+
+	// Click Ranger (W) card queues Train_Unit(.Triangle) and builds on next tick.
+	w_rect := layout.buttons[1].rect
+	w_center := rl.Vector2{w_rect.x + w_rect.width * 0.5, w_rect.y + w_rect.height * 0.5}
+	testing.expect(t, production_panel_click(&game, w_center, 1280, 720))
+	step_simulation(&game, FIXED_DT)
+	if !testing.expect_value(t, len(game.bases[.Player].queue), 1) {
+		return
+	}
+	testing.expect_value(t, game.bases[.Player].queue[0], Shape_Type.Triangle)
+}
+
+@(test)
+test_control_group_can_bind_and_select_player_base :: proc(t: ^testing.T) {
+	game: Game
+	defer delete_game(&game)
+
+	start_level(&game, .Arena, .Match)
+	select_player_base(&game)
+	set_control_group(&game, .Four)
+
+	testing.expect(t, game.group_bases[.Four], "group 4 should bind player base")
+	testing.expect_value(t, len(game.groups[.Four]), 0)
+
+	entries := control_group_entries(&game)
+	defer delete(entries)
+	if !testing.expect_value(t, len(entries), 1) {
+		return
+	}
+	testing.expect_value(t, entries[0].group, Control_Group.Four)
+	testing.expect(t, entries[0].has_base)
+
+	// Select a player unit, then recall group 4 to switch back to HQ.
+	select_shape(&game, 0)
+	game.bases[.Player].selected = false
+	testing.expect(t, game.shapes[0].selected)
+	testing.expect(t, !game.bases[.Player].selected)
+
+	select_control_group(&game, .Four)
+	testing.expect(t, game.bases[.Player].selected, "recalling group 4 should select player base")
+	testing.expect(t, !game.shapes[0].selected, "recalling base group should deselect units")
+
+	// Overwriting group 4 with units clears base binding.
+	select_shape(&game, 0)
+	game.bases[.Player].selected = false
+	set_control_group(&game, .Four)
+	testing.expect(t, !game.group_bases[.Four])
+	testing.expect_value(t, len(game.groups[.Four]), 1)
+
+	// Rebind base to group 5, destroy base, verify binding clears cleanly.
+	select_player_base(&game)
+	set_control_group(&game, .Five)
+	testing.expect(t, game.group_bases[.Five])
+
+	apply_base_damage(&game.bases[.Player], BASE_MAX_HP)
+	update_bases(&game, FIXED_DT)
+	testing.expect(t, !game.group_bases[.Five], "destroyed base should clear group bindings")
+
+	entries_after := control_group_entries(&game)
+	defer delete(entries_after)
+	for e in entries_after {
+		testing.expect(t, !e.has_base, "destroyed base should not appear in HUD chips")
+	}
+
+	// Resetting match also clears base bindings.
+	start_level(&game, .Arena, .Match)
+	select_player_base(&game)
+	set_control_group(&game, .Six)
+	reset_match(&game)
+	testing.expect(t, !game.group_bases[.Six])
+}
+
+@(test)
+test_camera_minimap_and_wide_map_spacing :: proc(t: ^testing.T) {
+	game: Game
+	defer delete_game(&game)
+
+	for level in Level_Id {
+		start_level(&game, level, .Match)
+		world_w, world_h := map_world_size(&game)
+		testing.expect(t, world_w >= 2000, "map should be wider than a single viewport")
+		testing.expect(t, world_h >= 1000, "map should have vertical room for flanking")
+		base_dist := rl.Vector2Distance(game.bases[.Player].pos, game.bases[.AI].pos)
+		testing.expect(t, base_dist >= 1800, "player and AI bases should be far apart")
+	}
+
+	start_level(&game, .Arena, .Match)
+	game.camera.zoom = 1.25
+	focus_camera_on(&game, {1200, 600}, 1280, 720)
+
+	// Screen <-> World roundtrip.
+	sample_screen := rl.Vector2{410, 295}
+	w := screen_to_world(&game, sample_screen, 1280, 720)
+	back := world_to_screen(&game, w, 1280, 720)
+	testing.expect(t, abs(back.x - sample_screen.x) < 1e-2)
+	testing.expect(t, abs(back.y - sample_screen.y) < 1e-2)
+
+	// Camera clamps inside world bounds.
+	focus_camera_on(&game, {-500, -500}, 1280, 720)
+	view := camera_world_viewport(&game, 1280, 720)
+	testing.expect(t, view.x >= -1e-2 && view.y >= -1e-2)
+
+	// Clicking right edge of minimap pans camera toward AI side of map.
+	mm := layout_minimap(&game, 1280, 720)
+	if !testing.expect(t, mm.visible) {
+		return
+	}
+	right_pt := rl.Vector2{mm.map_rect.x + mm.map_rect.width - 4, mm.map_rect.y + mm.map_rect.height * 0.5}
+	testing.expect(t, minimap_click_pan(&game, right_pt, 1280, 720))
+	testing.expect(t, game.camera.pos.x > 1400, "minimap right-side click should pan east")
+
+	// Double-tap / focus on bound HQ control group jumps camera back to Player Base.
+	select_player_base(&game)
+	set_control_group(&game, .Four)
+	testing.expect(t, focus_camera_on_control_group(&game, .Four, 1280, 720))
+	testing.expect(t, game.camera.pos.x < 900, "focusing HQ group should jump camera west")
 }
 
 release_selection :: proc(game: ^Game, start, end: rl.Vector2, now: f64) {

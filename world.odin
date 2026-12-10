@@ -14,11 +14,12 @@ map_world_size :: proc(game: ^Game) -> (f32, f32) {
 }
 
 advance_frame :: proc(game: ^Game, frame_dt: f32) -> int {
-	if frame_dt <= 0 {
+	if frame_dt <= 0 || game.screen != .Playing {
 		return 0
 	}
 
-	game.sim_accumulator += min(frame_dt, MAX_FRAME_DT)
+	speed := game_speed_multiplier(effective_settings(game).game_speed)
+	game.sim_accumulator += min(frame_dt, MAX_FRAME_DT) * speed
 	ticks := 0
 	for game.sim_accumulator >= FIXED_DT && ticks < MAX_TICKS_PER_FRAME {
 		step_simulation(game, FIXED_DT)
@@ -86,6 +87,7 @@ make_shape :: proc(
 		team       = team,
 		pos        = position,
 		hp         = definition.max_hp,
+		facing     = 0 if team == .Player else math.PI,
 	}
 }
 
@@ -279,6 +281,9 @@ advance_shapes :: proc(game: ^Game, dt: f32) {
 		dx := shape.target.x - shape.pos.x
 		dy := shape.target.y - shape.pos.y
 		distance := rl.Vector2Distance(shape.pos, shape.target)
+		if distance > 1e-4 {
+			shape.facing = math.atan2(dy, dx)
+		}
 		if distance <= max(step, ARRIVAL_EPSILON) {
 			shape.pos = shape.target
 			if int(shape.path_index) + 1 < int(shape.path_len) {

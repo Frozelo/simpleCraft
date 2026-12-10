@@ -62,14 +62,34 @@ select_clicked_shape :: proc(game: ^Game, position: rl.Vector2, now: f64, add_mo
 
 update_control_groups :: proc(game: ^Game) {
 	ctrl := rl.IsKeyDown(.LEFT_CONTROL) || rl.IsKeyDown(.RIGHT_CONTROL)
+	now := rl.GetTime()
 	for group in Control_Group {
 		if !control_group_pressed(group) {
 			continue
 		}
 		if ctrl {
 			set_control_group(game, group)
+			game.has_last_group = false
 		} else {
 			select_control_group(game, group)
+			is_double :=
+				game.has_last_group &&
+				game.last_group_selected == group &&
+				now >= game.last_group_at &&
+				now - game.last_group_at <= DOUBLE_CLICK_INTERVAL
+			if is_double {
+				focus_camera_on_control_group(
+					game,
+					group,
+					rl.GetScreenWidth(),
+					rl.GetScreenHeight(),
+				)
+				game.has_last_group = false
+			} else {
+				game.last_group_at = now
+				game.last_group_selected = group
+				game.has_last_group = true
+			}
 		}
 	}
 }
@@ -83,6 +103,13 @@ control_group_pressed :: proc(group: Control_Group) -> bool {
 
 set_control_group :: proc(game: ^Game, group: Control_Group) {
 	clear(&game.groups[group])
+	game.group_bases[group] = false
+
+	if game.bases[.Player].selected && base_is_alive(game.bases[.Player]) {
+		game.group_bases[group] = true
+		return
+	}
+
 	for shape in game.shapes {
 		if shape.team != .Player || !shape.selected {
 			continue
@@ -92,6 +119,15 @@ set_control_group :: proc(game: ^Game, group: Control_Group) {
 }
 
 select_control_group :: proc(game: ^Game, group: Control_Group) {
+	if game.group_bases[group] {
+		if base_is_alive(game.bases[.Player]) {
+			select_player_base(game)
+		} else {
+			game.group_bases[group] = false
+		}
+		return
+	}
+
 	members := game.groups[group][:]
 	if len(members) == 0 {
 		return
@@ -370,5 +406,85 @@ selection_panel_click :: proc(
 	}
 
 	// Clicked inside panel padding between cards: consume without clearing unit selection.
+	return true
+}
+
+layout_production_panel :: proc(
+	game: ^Game,
+	screen_width, screen_height: i32,
+) -> (
+	layout: Production_Panel_Layout,
+) {
+	base := game.bases[.Player]
+	if !base_is_alive(base) || !base.selected {
+		return layout
+	}
+
+	pad: f32 = 10
+	card_w: f32 = 106
+	card_h: f32 = 68
+	card_gap: f32 = 8
+	slot_size: f32 = 26
+	slot_gap: f32 = 6
+
+	panel_w := pad * 2 + card_w * 3 + card_gap * 2
+	panel_h: f32 = 142
+	panel_x := f32(screen_width) - panel_w - 12
+	panel_y := f32(screen_height) - panel_h - 12
+
+	layout.visible = true
+	layout.panel_rect = {x = panel_x, y = panel_y, width = panel_w, height = panel_h}
+
+	specs := [3]struct {
+		shape_type: Shape_Type,
+		hotkey:     cstring,
+	}{
+		{.Square, "Q"},
+		{.Triangle, "W"},
+		{.Circle, "E"},
+	}
+
+	cards_y := panel_y + 28
+	for spec, i in specs {
+		cx := panel_x + pad + f32(i) * (card_w + card_gap)
+		layout.buttons[i] = Production_Panel_Button {
+			shape_type = spec.shape_type,
+			hotkey     = spec.hotkey,
+			rect       = {x = cx, y = cards_y, width = card_w, height = card_h},
+		}
+	}
+
+	queue_y := cards_y + card_h + 10
+	for i in 0 ..< MAX_BUILD_QUEUE {
+		sx := panel_x + pad + f32(i) * (slot_size + slot_gap)
+		layout.slots[i] = {x = sx, y = queue_y, width = slot_size, height = slot_size}
+	}
+
+	queue_end_x := panel_x + pad + f32(MAX_BUILD_QUEUE) * slot_size + f32(MAX_BUILD_QUEUE - 1) * slot_gap
+	bar_x := queue_end_x + 12
+	bar_w := panel_x + panel_w - pad - bar_x
+	layout.bar_rect = {x = bar_x, y = queue_y + slot_size - 8, width = bar_w, height = 7}
+	return layout
+}
+
+// Handles a left click on the bottom-right HQ production panel. Returns true if consumed.
+production_panel_click :: proc(
+	game: ^Game,
+	mouse: rl.Vector2,
+	screen_width, screen_height: i32,
+) -> bool {
+	layout := layout_production_panel(game, screen_width, screen_height)
+	if !layout.visible || !rl.CheckCollisionPointRec(mouse, layout.panel_rect) {
+		return false
+	}
+
+	for btn in layout.buttons {
+		if rl.CheckCollisionPointRec(mouse, btn.rect) {
+			enqueue_base_command(game, .Player, .Train_Unit, shape_type = btn.shape_type)
+			return true
+		}
+	}
+
+	// Consume clicks on panel background so HQ stays selected.
 	return true
 }

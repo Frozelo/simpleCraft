@@ -10,14 +10,18 @@ reset_match :: proc(game: ^Game, seed: u64 = DEFAULT_SIM_SEED) {
 	clear(&game.command_unit_ids)
 	clear(&game.control_points)
 	invalidate_spatial_grid(&game.spatial_grid)
+	settings := effective_settings(game)
+	start_res := starting_energy_amount(settings.starting_energy)
+	ai_params := ai_difficulty_params(settings.ai_difficulty)
 	for team in Team {
 		clear(&game.bases[team].queue)
 		game.bases[team].active = false
 		game.bases[team].selected = false
-		game.resources[team] = STARTING_RESOURCES
+		game.resources[team] = start_res
 	}
 	for group in Control_Group {
 		clear(&game.groups[group])
+		game.group_bases[group] = false
 	}
 
 	game.next_shape_id = 0
@@ -29,43 +33,26 @@ reset_match :: proc(game: ^Game, seed: u64 = DEFAULT_SIM_SEED) {
 	game.last_click_at = 0
 	game.last_click_shape_index = 0
 	game.has_last_click = false
+	game.last_group_at = 0
+	game.has_last_group = false
+	game.minimap_dragging = false
+	game.camera.panning = false
 	game.notice_remaining = 0
 	game.mode = .Match
 	game.match_state = .Playing
-	game.ai_think_timer = AI_THINK_INTERVAL
+	game.active_level = game.selected_level
+	game.ai_think_timer = ai_params.think_interval
 	game.ai_train_cursor = 0
 	init_game(game, seed)
 
 	spawn_strategy_scenario(game)
+	game.camera.zoom = 1.0
+	game.camera.initialized = true
+	focus_camera_on_player_base(game)
 }
 
 spawn_strategy_scenario :: proc(game: ^Game) {
-	init_arena_map(&game.tile_map)
-	init_base(game, .Player, {110, 360}, {260, 360})
-	init_base(game, .AI, {1170, 360}, {1020, 360})
-
-	append(&game.control_points, Control_Point{pos = {640, 145}, radius = CONTROL_POINT_RADIUS})
-	append(&game.control_points, Control_Point{pos = {640, 360}, radius = CONTROL_POINT_RADIUS})
-	append(&game.control_points, Control_Point{pos = {640, 575}, radius = CONTROL_POINT_RADIUS})
-
-	// Starting vanguard squads in front of each Base.
-	player_squares := [3]rl.Vector2{{250, 300}, {250, 360}, {250, 420}}
-	for pos in player_squares {
-		add_shape_for_team(game, .Square, .Player, pos)
-	}
-	player_triangles := [2]rl.Vector2{{200, 330}, {200, 390}}
-	for pos in player_triangles {
-		add_shape_for_team(game, .Triangle, .Player, pos)
-	}
-
-	ai_circles := [3]rl.Vector2{{1030, 300}, {1030, 360}, {1030, 420}}
-	for pos in ai_circles {
-		add_shape_for_team(game, .Circle, .AI, pos)
-	}
-	ai_triangles := [2]rl.Vector2{{1080, 330}, {1080, 390}}
-	for pos in ai_triangles {
-		add_shape_for_team(game, .Triangle, .AI, pos)
-	}
+	spawn_level_scenario(game, game.selected_level)
 }
 
 toggle_game_mode :: proc(game: ^Game) {

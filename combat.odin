@@ -1,5 +1,6 @@
 package game
 
+import "core:math"
 import rl "vendor:raylib"
 
 find_shape_index_by_id :: proc(game: ^Game, id: u32) -> (int, bool) {
@@ -252,7 +253,10 @@ update_attacks :: proc(game: ^Game, dt: f32) {
 		if shape.hit_flash > 0 {
 			shape.hit_flash = max(0, shape.hit_flash - dt)
 		}
-		if shape.hp <= 0 || shape.target_kind == .None || shape.attack_timer > 0 {
+		if shape.attack_flash > 0 {
+			shape.attack_flash = max(0, shape.attack_flash - dt)
+		}
+		if shape.hp <= 0 || shape.target_kind == .None {
 			continue
 		}
 
@@ -266,8 +270,16 @@ update_attacks :: proc(game: ^Game, dt: f32) {
 			if !in_attack_range(shape^, game.shapes[target_idx]) {
 				continue
 			}
+			tpos := game.shapes[target_idx].pos
+			if tpos != shape.pos {
+				shape.facing = math.atan2(tpos.y - shape.pos.y, tpos.x - shape.pos.x)
+			}
+			if shape.attack_timer > 0 {
+				continue
+			}
 
 			shape.attack_timer = def.attack_cooldown
+			shape.attack_flash = ATTACK_FLASH_DURATION
 			if def.projectile_speed <= 0 {
 				apply_damage(&game.shapes[target_idx], def.attack_damage)
 			} else {
@@ -276,9 +288,10 @@ update_attacks :: proc(game: ^Game, dt: f32) {
 					Projectile {
 						team = shape.team,
 						pos = shape.pos,
+						prev_pos = shape.pos,
 						target_kind = .Unit,
 						target_id = shape.target_id,
-						last_target_pos = game.shapes[target_idx].pos,
+						last_target_pos = tpos,
 						speed = def.projectile_speed,
 						damage = def.attack_damage,
 						alive = true,
@@ -291,8 +304,15 @@ update_attacks :: proc(game: ^Game, dt: f32) {
 			if !in_attack_range_of_base(shape^, foe_base^) {
 				continue
 			}
+			if foe_base.pos != shape.pos {
+				shape.facing = math.atan2(foe_base.pos.y - shape.pos.y, foe_base.pos.x - shape.pos.x)
+			}
+			if shape.attack_timer > 0 {
+				continue
+			}
 
 			shape.attack_timer = def.attack_cooldown
+			shape.attack_flash = ATTACK_FLASH_DURATION
 			if def.projectile_speed <= 0 {
 				apply_base_damage(foe_base, def.attack_damage)
 			} else {
@@ -301,6 +321,7 @@ update_attacks :: proc(game: ^Game, dt: f32) {
 					Projectile {
 						team = shape.team,
 						pos = shape.pos,
+						prev_pos = shape.pos,
 						target_kind = .Base,
 						target_base = foe_team,
 						last_target_pos = foe_base.pos,
@@ -344,6 +365,7 @@ advance_projectiles :: proc(game: ^Game, dt: f32) {
 			}
 		}
 
+		proj.prev_pos = proj.pos
 		step := proj.speed * dt
 		dx := proj.last_target_pos.x - proj.pos.x
 		dy := proj.last_target_pos.y - proj.pos.y

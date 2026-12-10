@@ -24,6 +24,7 @@ SEPARATION_GAP :: f32(CLUSTER_GAP)
 SEPARATION_STRENGTH :: f32(180.0)
 ARRIVAL_EPSILON :: f32(2.0)
 HIT_FLASH_DURATION :: f32(0.08)
+ATTACK_FLASH_DURATION :: f32(0.11)
 PROJECTILE_RADIUS :: f32(3.5)
 HP_BAR_HEIGHT :: f32(4.0)
 HP_BAR_OFFSET_Y :: f32(6.0)
@@ -39,8 +40,16 @@ BASE_INCOME_PER_SEC :: f32(4.0)
 POINT_INCOME_PER_SEC :: f32(6.0)
 STARTING_RESOURCES :: f32(120.0)
 TILE_SIZE :: f32(32.0)
-MAP_DEFAULT_WIDTH :: 40
-MAP_DEFAULT_HEIGHT :: 23
+MAP_DEFAULT_WIDTH :: 72
+MAP_DEFAULT_HEIGHT :: 34
+CAMERA_PAN_SPEED :: f32(680.0)
+CAMERA_MIN_ZOOM :: f32(0.55)
+CAMERA_MAX_ZOOM :: f32(1.5)
+CAMERA_ZOOM_STEP :: f32(0.1)
+MINIMAP_WIDTH :: f32(228.0)
+MINIMAP_HEIGHT :: f32(108.0)
+MINIMAP_PAD :: f32(4.0)
+MINIMAP_MARGIN :: f32(10.0)
 CELL_SIZE :: f32(48.0)
 MAX_PATH_WAYPOINTS :: 64
 REPATH_INTERVAL :: f32(0.3)
@@ -192,6 +201,73 @@ Match_State :: enum u8 {
 	Defeat,
 }
 
+Screen_State :: enum u8 {
+	Playing,
+	Main_Menu,
+	Level_Select,
+	Settings,
+	Pause,
+}
+
+Level_Id :: enum u8 {
+	Arena,
+	Twin_Bridges,
+	Crossroads,
+}
+
+AI_Difficulty :: enum u8 {
+	Easy,
+	Normal,
+	Hard,
+}
+
+Game_Speed :: enum u8 {
+	Slow,
+	Normal,
+	Fast,
+	Very_Fast,
+}
+
+Starting_Energy :: enum u8 {
+	Low,
+	Standard,
+	High,
+}
+
+HP_Bar_Mode :: enum u8 {
+	Damaged_Or_Selected,
+	Always,
+	Selected_Only,
+}
+
+Color_Palette :: enum u8 {
+	Classic,
+	High_Contrast,
+	Amber_Violet,
+}
+
+Visual_Style :: enum u8 {
+	Tactical,
+	Classic,
+}
+
+Game_Settings :: struct {
+	ai_difficulty:   AI_Difficulty,
+	game_speed:      Game_Speed,
+	starting_energy: Starting_Energy,
+	hp_bar_mode:     HP_Bar_Mode,
+	color_palette:   Color_Palette,
+	visual_style:    Visual_Style,
+	show_grid:       bool,
+	show_perf_hud:   bool,
+}
+
+PALETTE_TEAM_COLORS := [Color_Palette][Team]rl.Color {
+	.Classic       = {.Player = rl.GREEN, .AI = rl.BLUE},
+	.High_Contrast = {.Player = {64, 224, 255, 255}, .AI = {235, 72, 72, 255}},
+	.Amber_Violet  = {.Player = {255, 196, 54, 255}, .AI = {178, 102, 255, 255}},
+}
+
 Click_Marker_Kind :: enum u8 {
 	Move,
 	Attack,
@@ -206,6 +282,7 @@ Click_Marker :: struct {
 Projectile :: struct {
 	team:            Team,
 	pos:             rl.Vector2,
+	prev_pos:        rl.Vector2,
 	target_kind:     Target_Kind,
 	target_id:       u32,
 	target_base:     Team,
@@ -262,17 +339,19 @@ CONTROL_GROUP_LABEL := [Control_Group]string {
 }
 
 Control_Group_Entry :: struct {
-	group: Control_Group,
-	count: int,
+	group:    Control_Group,
+	count:    int,
+	has_base: bool,
 }
 
 Control_Group_Chip :: struct {
-	group:  Control_Group,
-	count:  int,
-	x:      i32,
-	y:      i32,
-	width:  i32,
-	height: i32,
+	group:    Control_Group,
+	count:    int,
+	has_base: bool,
+	x:        i32,
+	y:        i32,
+	width:    i32,
+	height:   i32,
 }
 
 Selection_Panel_Card :: struct {
@@ -288,6 +367,34 @@ Selection_Panel_Layout :: struct {
 	cards:      [dynamic]Selection_Panel_Card,
 	total:      int,
 	overflow:   int,
+}
+
+Production_Panel_Button :: struct {
+	shape_type: Shape_Type,
+	hotkey:     cstring,
+	rect:       rl.Rectangle,
+}
+
+Production_Panel_Layout :: struct {
+	visible:    bool,
+	panel_rect: rl.Rectangle,
+	buttons:    [3]Production_Panel_Button,
+	slots:      [MAX_BUILD_QUEUE]rl.Rectangle,
+	bar_rect:   rl.Rectangle,
+}
+
+Camera_State :: struct {
+	pos:         rl.Vector2,
+	zoom:        f32,
+	initialized: bool,
+	panning:     bool,
+	pan_anchor:  rl.Vector2,
+}
+
+Minimap_Layout :: struct {
+	visible:    bool,
+	panel_rect: rl.Rectangle,
+	map_rect:   rl.Rectangle,
 }
 
 Shape_Definition :: struct {
@@ -378,6 +485,8 @@ Shape :: struct {
 	target_kind:  Target_Kind,
 	target_id:    u32,
 	hit_flash:    f32,
+	attack_flash: f32,
+	facing:       f32,
 	path:         [MAX_PATH_WAYPOINTS]rl.Vector2,
 	path_len:     u8,
 	path_index:   u8,
@@ -396,6 +505,7 @@ Game :: struct {
 	spatial_grid:           Spatial_Grid,
 	// Ids stay valid when delete_selected_shapes or remove_dead_shapes compacts the array.
 	groups:                 [Control_Group][dynamic]u32,
+	group_bases:            [Control_Group]bool,
 	next_shape_id:          u32,
 	tick:                   u64,
 	sim_accumulator:        f32,
@@ -404,6 +514,13 @@ Game :: struct {
 	rng_initialized:        bool,
 	mode:                   Game_Mode,
 	match_state:            Match_State,
+	screen:                 Screen_State,
+	settings_return:        Screen_State,
+	selected_level:         Level_Id,
+	active_level:           Level_Id,
+	settings:               Game_Settings,
+	settings_initialized:   bool,
+	should_quit:            bool,
 	ai_think_timer:         f32,
 	ai_train_cursor:        int,
 	commands:               [dynamic]Command,
@@ -415,6 +532,11 @@ Game :: struct {
 	last_click_at:          f64,
 	last_click_shape_index: int,
 	has_last_click:         bool,
+	last_group_at:          f64,
+	last_group_selected:    Control_Group,
+	has_last_group:         bool,
+	camera:                 Camera_State,
+	minimap_dragging:       bool,
 	notice_remaining:       f32,
 }
 

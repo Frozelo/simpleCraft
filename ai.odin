@@ -9,15 +9,16 @@ update_ai :: proc(game: ^Game, dt: f32) {
 		return
 	}
 
+	params := ai_difficulty_params(effective_settings(game).ai_difficulty)
 	game.ai_think_timer -= dt
 	if game.ai_think_timer > 0 {
 		return
 	}
-	game.ai_think_timer = AI_THINK_INTERVAL
+	game.ai_think_timer = params.think_interval
 
 	// Macro: queue units at AI base when affordable.
 	ai_base := game.bases[.AI]
-	if base_is_alive(ai_base) && len(ai_base.queue) < 2 {
+	if base_is_alive(ai_base) && len(ai_base.queue) < params.queue_cap {
 		next_type := AI_BUILD_CYCLE[game.ai_train_cursor % len(AI_BUILD_CYCLE)]
 		if game.resources[.AI] >= f32(SHAPE_DEFINITIONS[next_type].cost) {
 			enqueue_base_command(game, .AI, .Train_Unit, shape_type = next_type)
@@ -52,9 +53,10 @@ update_ai :: proc(game: ^Game, dt: f32) {
 	// Strategic mode: contest control points, then push Player Base with a strike force.
 	if len(game.control_points) > 0 {
 		ai_points := count_owned_points(game, .AI)
+		majority_points := len(game.control_points) / 2 + 1
 		should_push_base :=
 			base_is_alive(game.bases[.Player]) &&
-			(total_ai_units >= 6 || ai_points >= 2 || ai_points == len(game.control_points))
+			(total_ai_units >= params.push_units || ai_points >= majority_points || ai_points == len(game.control_points))
 		if should_push_base {
 			enqueue_command(game, .AI, .Attack_Move, idle_ids[:], target = game.bases[.Player].pos)
 			return

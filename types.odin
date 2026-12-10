@@ -5,7 +5,8 @@ import rl "vendor:raylib"
 
 WINDOW_WIDTH :: 1280
 WINDOW_HEIGHT :: 720
-WINDOW_TITLE :: "SimpleCraft Sim"
+APP_VERSION :: "0.1.0"
+WINDOW_TITLE :: "SimpleCraft Sim v" + APP_VERSION
 TARGET_FPS :: 60
 SIM_TICK_RATE :: 60
 FIXED_DT :: f32(1.0 / f64(SIM_TICK_RATE))

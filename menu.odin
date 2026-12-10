@@ -825,6 +825,16 @@ draw_menu :: proc(game: ^Game) {
 			draw_menu_button(btn, mouse)
 		}
 
+		ver := fmt.ctprintf("v%s", APP_VERSION)
+		ver_w := rl.MeasureText(ver, 13)
+		rl.DrawText(
+			ver,
+			i32(panel.x + panel.width) - ver_w - 14,
+			i32(panel.y + panel.height) - 20,
+			13,
+			rl.GRAY,
+		)
+
 	case .Level_Select:
 		panel, cards, buttons := layout_level_select(screen_w, screen_h)
 		rl.DrawRectangleRounded(panel, 0.05, 8, {20, 23, 30, 246})

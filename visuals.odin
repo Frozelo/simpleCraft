@@ -263,6 +263,92 @@ draw_tactical_base_icon :: proc(center: rl.Vector2, size: f32, color: rl.Color) 
 	rl.DrawCircleV(center, max(f32(1), size * 0.09), rl.WHITE)
 }
 
+draw_tactical_tower_icon :: proc(center: rl.Vector2, size: f32, color: rl.Color) {
+	angle := f32(-math.PI * 0.5)
+	scale := size / 24.0
+	rl.DrawPoly(center, 8, 9.5 * scale, 22.5, {34, 38, 48, 255})
+	rl.DrawPolyLinesEx(center, 8, 9.5 * scale, 22.5, max(1.2, 1.5 * scale), color)
+	// Twin turret barrels pointing up.
+	rl.DrawLineEx(
+		local_to_world(center, angle, 2 * scale, -2.5 * scale),
+		local_to_world(center, angle, 12 * scale, -2.5 * scale),
+		max(1.3, 2.0 * scale),
+		rl.LIGHTGRAY,
+	)
+	rl.DrawLineEx(
+		local_to_world(center, angle, 2 * scale, 2.5 * scale),
+		local_to_world(center, angle, 12 * scale, 2.5 * scale),
+		max(1.3, 2.0 * scale),
+		rl.LIGHTGRAY,
+	)
+	rl.DrawCircleV(center, 5.2 * scale, color_scale(color, 0.7))
+	rl.DrawCircleV(center, 2.6 * scale, color)
+}
+
+draw_tactical_tower :: proc(tower: Tower, team_col: rl.Color, hovered: bool) {
+	flashing := tower.hit_flash > 0
+	accent := rl.WHITE if flashing else team_col
+	accent_dark := rl.LIGHTGRAY if flashing else color_scale(team_col, 0.55)
+	chassis := rl.Color{160, 170, 188, 255} if flashing else rl.Color{32, 36, 46, 255}
+	dark_metal := rl.Color{96, 104, 120, 255} if flashing else rl.Color{20, 23, 30, 255}
+	atk_ratio := clamp(tower.attack_flash / ATTACK_FLASH_DURATION, 0, 1)
+
+	if hovered {
+		rl.DrawCircleV(tower.pos, TOWER_ATTACK_RANGE, rl.Fade(team_col, 0.05))
+		rl.DrawCircleLinesV(tower.pos, TOWER_ATTACK_RANGE, rl.Fade(team_col, 0.45))
+	}
+
+	// Ground drop shadow.
+	rl.DrawCircleV({tower.pos.x + 3, tower.pos.y + 4}, TOWER_SIZE * 0.54, {0, 0, 0, 105})
+
+	// Four armored stabilizer legs at diagonal corners.
+	for i in 0 ..< 4 {
+		a := math.PI * 0.25 + f32(i) * (math.PI * 0.5)
+		foot := local_to_world(tower.pos, a, TOWER_SIZE * 0.42, 0)
+		draw_rot_rect(foot, 8, 6, a, accent_dark)
+		rl.DrawCircleV(foot, 1.8, accent)
+	}
+
+	// Octagonal fortified turret base.
+	rl.DrawPoly(tower.pos, 8, TOWER_SIZE * 0.46, 22.5, chassis)
+	rl.DrawPolyLinesEx(tower.pos, 8, TOWER_SIZE * 0.46, 22.5, 2.0, accent)
+	rl.DrawCircleV(tower.pos, TOWER_SIZE * 0.30, dark_metal)
+
+	// Rotating twin rail-cannon barrels + turret dome.
+	recoil := atk_ratio * 3.0
+	angle := tower.facing
+	for side in ([2]f32{-3.8, 3.8}) {
+		b0 := local_to_world(tower.pos, angle, 4 - recoil, side)
+		b1 := local_to_world(tower.pos, angle, 19.5 - recoil, side)
+		rl.DrawLineEx(b0, b1, 3.0, rl.Color{178, 192, 214, 255})
+		rl.DrawLineEx(b0, b1, 1.2, rl.WHITE if atk_ratio > 0 else rl.Color{215, 225, 240, 255})
+	}
+
+	rl.DrawCircleV(tower.pos, 8.8, accent_dark)
+	rl.DrawCircleLinesV(tower.pos, 8.8, accent)
+	rl.DrawCircleV(tower.pos, 4.2, accent)
+	rl.DrawCircleV(tower.pos, 1.8, rl.WHITE)
+
+	if atk_ratio > 0 {
+		for side in ([2]f32{-3.8, 3.8}) {
+			muzzle := local_to_world(tower.pos, angle, 21.0 - recoil, side)
+			rl.DrawCircleV(muzzle, 4.5 * atk_ratio, rl.Fade(rl.GOLD, atk_ratio * 0.85))
+			rl.DrawCircleV(muzzle, 2.2 * atk_ratio, rl.Fade(rl.WHITE, atk_ratio))
+		}
+	}
+
+	// HP bar (shown when damaged or hovered).
+	if tower.hp < tower.max_hp || hovered {
+		ratio := clamp(tower.hp / tower.max_hp, 0, 1)
+		bar_w := TOWER_SIZE + 8
+		bar_h: f32 = 5
+		bar_x := tower.pos.x - bar_w * 0.5
+		bar_y := tower.pos.y - TOWER_SIZE * 0.5 - 11
+		rl.DrawRectangleRec({bar_x - 1, bar_y - 1, bar_w + 2, bar_h + 2}, {16, 18, 24, 230})
+		rl.DrawRectangleRec({bar_x, bar_y, bar_w * ratio, bar_h}, hp_status_color(ratio))
+	}
+}
+
 draw_tactical_wall_tile :: proc(tx, ty: int) {
 	r := tile_rect(tx, ty)
 	// Ground drop shadow.

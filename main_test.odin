@@ -2139,6 +2139,261 @@ test_camera_minimap_and_wide_map_spacing :: proc(t: ^testing.T) {
 	testing.expect(t, game.camera.pos.x < 900, "focusing HQ group should jump camera west")
 }
 
+@(test)
+test_tower_placement_restricted_to_team_half_and_rules :: proc(t: ^testing.T) {
+	game: Game
+	defer delete_game(&game)
+
+	// Horizontal half split on Three-Lane Arena.
+	start_level(&game, .Arena, .Match)
+	game.resources[.Player] = 300
+	game.resources[.AI] = 300
+
+	testing.expect_value(t, validate_tower_placement(&game, .Player, {1500, 544}), Tower_Placement_Error.Enemy_Half)
+	testing.expect_value(t, validate_tower_placement(&game, .AI, {500, 544}), Tower_Placement_Error.Enemy_Half)
+
+	// Blocked wall tile rejected (x = 20..22, y = 6..11 -> tile (21, 8) center = (688, 272)).
+	testing.expect_value(t, validate_tower_placement(&game, .Player, {688, 272}), Tower_Placement_Error.Blocked_Tile)
+
+	// Valid placement on own half deducts TOWER_COST and spawns tower via Command Queue.
+	enqueue_base_command(&game, .Player, .Build_Tower, target = {520, 420})
+	step_simulation(&game, FIXED_DT)
+	testing.expect_value(t, count_team_towers(&game, .Player), 1)
+	testing.expect(t, game.resources[.Player] < 210, "building tower should deduct TOWER_COST")
+
+	// Low energy rejected in Match mode.
+	game.resources[.Player] = 50
+	testing.expect_value(t, validate_tower_placement(&game, .Player, {520, 660}), Tower_Placement_Error.Low_Energy)
+
+	// Diagonal half split on Crossroads Fortress (Player bottom-left, AI top-right).
+	start_level(&game, .Crossroads, .Match)
+	game.resources[.Player] = 200
+	game.resources[.AI] = 200
+	testing.expect_value(t, validate_tower_placement(&game, .Player, {500, 820}), Tower_Placement_Error.Ok)
+	testing.expect_value(t, validate_tower_placement(&game, .Player, {1780, 280}), Tower_Placement_Error.Enemy_Half)
+	testing.expect_value(t, validate_tower_placement(&game, .AI, {1780, 280}), Tower_Placement_Error.Ok)
+	testing.expect_value(t, validate_tower_placement(&game, .AI, {500, 820}), Tower_Placement_Error.Enemy_Half)
+
+	// Clicking [T] Tower card in HQ production panel toggles build_tower_mode.
+	select_player_base(&game)
+	layout := layout_production_panel(&game, 1280, 720)
+	t_center := rl.Vector2 {
+		layout.tower_btn_rect.x + layout.tower_btn_rect.width * 0.5,
+		layout.tower_btn_rect.y + layout.tower_btn_rect.height * 0.5,
+	}
+	testing.expect(t, production_panel_click(&game, t_center, 1280, 720))
+	testing.expect(t, game.build_tower_mode)
+	testing.expect(t, production_panel_click(&game, t_center, 1280, 720))
+	testing.expect(t, !game.build_tower_mode)
+}
+
+@(test)
+test_tower_fires_at_enemies_in_radius_and_ignores_out_of_range :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	game.mode = .Sandbox
+	tower_id, ok := build_tower(&game, .Player, {300, 300})
+	testing.expect(t, ok && tower_id == 1)
+
+	// Friendly unit inside radius and enemy outside radius should not trigger fire.
+	ally := make_shape(.Square, .Player, {360, 300}, id = 1)
+	far_enemy := make_shape(.Circle, .AI, {300 + TOWER_ATTACK_RANGE + 50, 300}, id = 2)
+	append(&game.shapes, ally, far_enemy)
+
+	update_towers(&game, FIXED_DT)
+	testing.expect_value(t, len(game.projectiles), 0)
+
+	// Move enemy inside TOWER_ATTACK_RANGE: tower aims, flashes, fires, and deals damage on impact.
+	game.shapes[1].pos = {300, 300 + 160}
+	update_towers(&game, FIXED_DT)
+	if !testing.expect_value(t, len(game.projectiles), 1) {
+		return
+	}
+	testing.expect(t, abs(game.towers[0].facing - math.PI * 0.5) < 1e-3, "tower should aim down at enemy")
+	testing.expect_value(t, game.towers[0].attack_flash, ATTACK_FLASH_DURATION)
+
+	start_hp := game.shapes[1].hp
+	for _ in 0 ..< 40 {
+		advance_projectiles(&game, FIXED_DT)
+	}
+	testing.expect_value(t, game.shapes[1].hp, start_hp - TOWER_ATTACK_DAMAGE)
+}
+
+@(test)
+test_units_can_attack_and_destroy_enemy_tower :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	game.mode = .Sandbox
+	tower_id, ok := build_tower(&game, .AI, {900, 300})
+	testing.expect(t, ok && tower_id == 1)
+
+	u1 := make_shape(.Circle, .Player, {860, 280}, id = 1)
+	u2 := make_shape(.Circle, .Player, {860, 320}, id = 2)
+	u3 := make_shape(.Square, .Player, {840, 300}, id = 3)
+	u4 := make_shape(.Triangle, .Player, {790, 300}, id = 4)
+	u1.selected = true
+	u2.selected = true
+	u3.selected = true
+	u4.selected = true
+	append(&game.shapes, u1, u2, u3, u4)
+
+	enqueue_selected_command(&game, .Attack_Tower, target_id = tower_id)
+	for _ in 0 ..< 600 {
+		step_simulation(&game, FIXED_DT)
+		if len(game.towers) == 0 {
+			break
+		}
+	}
+	testing.expect_value(t, len(game.towers), 0)
+	// Let any in-flight projectiles toward the destroyed tower finish cleanly without errors.
+	for _ in 0 ..< 40 {
+		step_simulation(&game, FIXED_DT)
+	}
+	testing.expect_value(t, len(game.projectiles), 0)
+}
+
+@(test)
+test_shape_id_index_stays_consistent_across_mutations :: proc(t: ^testing.T) {
+	game: Game
+	init_game(&game)
+	defer delete_game(&game)
+
+	a := make_shape(.Square, .Player, {100, 100}, id = 10)
+	b := make_shape(.Triangle, .AI, {200, 100}, id = 25)
+	c := make_shape(.Circle, .Player, {300, 100}, id = 42)
+	append(&game.shapes, a, b, c)
+
+	// Build O(1) index and verify lookups.
+	rebuild_shape_id_index(&game)
+	testing.expect(t, game.shape_index_valid)
+	idx_b, ok_b := find_shape_index_by_id(&game, 25)
+	testing.expect(t, ok_b && idx_b == 1)
+	idx_c, ok_c := find_shape_index_by_id(&game, 42)
+	testing.expect(t, ok_c && idx_c == 2)
+	_, ok_missing := find_shape_index_by_id(&game, 999)
+	testing.expect(t, !ok_missing)
+
+	// Kill shape #10 (index 0) and compact: shapes #25 and #42 shift left to indices 0 and 1.
+	game.shapes[0].hp = 0
+	_, ok_dead := find_shape_index_by_id(&game, 10)
+	testing.expect(t, !ok_dead, "dead unit should not be returned by default")
+	idx_dead, ok_dead_any := find_shape_index_by_id(&game, 10, include_dead = true)
+	testing.expect(t, ok_dead_any && idx_dead == 0)
+
+	remove_dead_shapes(&game)
+	testing.expect(t, !game.shape_index_valid, "compaction must invalidate cached ID index")
+
+	// Even before next tick's rebuild, fallback scan finds shifted units accurately.
+	idx_c_after, ok_c_after := find_shape_index_by_id(&game, 42)
+	testing.expect(t, ok_c_after && idx_c_after == 1)
+
+	// After rebuild, O(1) map points to the new compacted indices.
+	rebuild_shape_id_index(&game)
+	testing.expect(t, game.shape_index_valid)
+	idx_b_rebuilt, ok_b_rebuilt := find_shape_index_by_id(&game, 25)
+	testing.expect(t, ok_b_rebuilt && idx_b_rebuilt == 0)
+	idx_c_rebuilt, ok_c_rebuilt := find_shape_index_by_id(&game, 42)
+	testing.expect(t, ok_c_rebuilt && idx_c_rebuilt == 1)
+	_, ok_removed := find_shape_index_by_id(&game, 10)
+	testing.expect(t, !ok_removed)
+}
+
+@(test)
+test_pan_mode_drag_and_key_rebind :: proc(t: ^testing.T) {
+	game: Game
+	defer delete_game(&game)
+
+	// Default pan binding is Left Alt (+ LMB).
+	default_pan := effective_settings(&game).pan_binding
+	testing.expect_value(t, default_pan.kind, Pan_Input_Kind.Key)
+	testing.expect_value(t, default_pan.key, rl.KeyboardKey.LEFT_ALT)
+
+	// Open Settings and click Pan Camera value pill to enter rebind mode.
+	enter_main_menu(&game)
+	open_settings(&game, .Main_Menu)
+	_, rows, set_btns := layout_settings(1280, 720)
+
+	pan_row_idx := -1
+	for row, i in rows {
+		if row.id == .Pan_Key {
+			pan_row_idx = i
+			break
+		}
+	}
+	if !testing.expect(t, pan_row_idx >= 0, "Settings should contain Pan_Key row") {
+		return
+	}
+	pan_row := rows[pan_row_idx]
+	val_center := rl.Vector2 {
+		pan_row.value_rect.x + pan_row.value_rect.width * 0.5,
+		pan_row.value_rect.y + pan_row.value_rect.height * 0.5,
+	}
+	testing.expect(t, handle_menu_click(&game, val_center, 1280, 720))
+	testing.expect(t, game.rebinding_pan_key)
+
+	// Pressing ESC cancels rebind without modifying the bound input.
+	testing.expect(t, apply_pan_key_rebind(&game, .ESCAPE))
+	testing.expect(t, !game.rebinding_pan_key)
+	testing.expect_value(t, game.settings.pan_binding.kind, Pan_Input_Kind.Key)
+	testing.expect_value(t, game.settings.pan_binding.key, rl.KeyboardKey.LEFT_ALT)
+
+	// Re-enter rebind mode and bind keyboard Space.
+	testing.expect(t, handle_menu_click(&game, val_center, 1280, 720))
+	testing.expect(t, apply_pan_key_rebind(&game, .SPACE))
+	testing.expect(t, !game.rebinding_pan_key)
+	testing.expect_value(t, game.settings.pan_binding.kind, Pan_Input_Kind.Key)
+	testing.expect_value(t, game.settings.pan_binding.key, rl.KeyboardKey.SPACE)
+
+	// Re-enter rebind mode and bind Mouse 4 (.SIDE); LMB is rejected.
+	testing.expect(t, handle_menu_click(&game, val_center, 1280, 720))
+	testing.expect(t, !apply_pan_mouse_rebind(&game, .LEFT))
+	testing.expect(t, game.rebinding_pan_key)
+	testing.expect(t, apply_pan_mouse_rebind(&game, .SIDE))
+	testing.expect(t, !game.rebinding_pan_key)
+	testing.expect_value(t, game.settings.pan_binding.kind, Pan_Input_Kind.Mouse)
+	testing.expect_value(t, game.settings.pan_binding.mouse, rl.MouseButton.SIDE)
+	testing.expect_value(t, pan_binding_label(game.settings.pan_binding), cstring("Mouse 4"))
+
+	// Bind RMB (.RIGHT) as mouse pan button.
+	testing.expect(t, handle_menu_click(&game, val_center, 1280, 720))
+	testing.expect(t, apply_pan_mouse_rebind(&game, .RIGHT))
+	testing.expect_value(t, game.settings.pan_binding.kind, Pan_Input_Kind.Mouse)
+	testing.expect_value(t, game.settings.pan_binding.mouse, rl.MouseButton.RIGHT)
+
+	// Reset Defaults restores Left Alt (+ LMB).
+	reset_center := rl.Vector2 {
+		set_btns[0].rect.x + set_btns[0].rect.width * 0.5,
+		set_btns[0].rect.y + set_btns[0].rect.height * 0.5,
+	}
+	testing.expect(t, handle_menu_click(&game, reset_center, 1280, 720))
+	testing.expect_value(t, game.settings.pan_binding.kind, Pan_Input_Kind.Key)
+	testing.expect_value(t, game.settings.pan_binding.key, rl.KeyboardKey.LEFT_ALT)
+
+	// Pan drag math: dragging mouse +100px right at 0.8x zoom moves camera -125 world px left,
+	// keeping the grabbed world point glued under the cursor.
+	start_level(&game, .Arena, .Match)
+	game.camera.zoom = 0.8
+	focus_camera_on(&game, {1152, 544}, 1280, 720)
+	start_cam_x := game.camera.pos.x
+	grab_screen := rl.Vector2{600, 360}
+	grab_world := screen_to_world(&game, grab_screen, 1280, 720)
+
+	start_camera_pan(&game, grab_screen, .LEFT, 1280, 720)
+	testing.expect(t, game.camera.panning)
+	testing.expect_value(t, game.camera.pan_button, rl.MouseButton.LEFT)
+
+	drag_screen := rl.Vector2{700, 360}
+	apply_camera_pan_drag(&game, drag_screen, 1280, 720)
+	testing.expect(t, abs((game.camera.pos.x - start_cam_x) - (-125.0)) < 1e-2)
+	world_under_cursor := screen_to_world(&game, drag_screen, 1280, 720)
+	testing.expect(t, abs(world_under_cursor.x - grab_world.x) < 1e-2)
+	testing.expect(t, abs(world_under_cursor.y - grab_world.y) < 1e-2)
+}
+
 release_selection :: proc(game: ^Game, start, end: rl.Vector2, now: f64) {
 	game.selection_start = start
 	game.selecting = true

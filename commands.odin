@@ -97,14 +97,19 @@ process_commands :: proc(game: ^Game) {
 			}
 			continue
 		}
+		if cmd.kind == .Build_Tower {
+			build_tower(game, cmd.team, cmd.target)
+			continue
+		}
 
 		clear(&indices)
 		ids := game.command_unit_ids[cmd.unit_start : cmd.unit_start + cmd.unit_count]
-		for shape, i in game.shapes {
-			if shape.team != cmd.team || !id_list_contains(ids, shape.id) {
+		for id in ids {
+			idx, ok := find_shape_index_by_id(game, id, include_dead = true)
+			if !ok || game.shapes[idx].team != cmd.team {
 				continue
 			}
-			append(&indices, i)
+			append(&indices, idx)
 		}
 		if len(indices) == 0 {
 			continue
@@ -165,7 +170,24 @@ process_commands :: proc(game: ^Game) {
 				shape.repath_timer = 0
 				shape.is_moving = !in_attack_range_of_base(shape^, target_base)
 			}
-		case .Train_Unit, .Set_Rally:
+		case .Attack_Tower:
+			tower_idx, ok := find_tower_index_by_id(game, cmd.target_id)
+			if !ok || game.towers[tower_idx].team == cmd.team {
+				continue
+			}
+			target_tower := game.towers[tower_idx]
+			for index in indices {
+				shape := &game.shapes[index]
+				shape.order = .Attack_Target
+				shape.target_kind = .Tower
+				shape.target_id = cmd.target_id
+				shape.target = target_tower.pos
+				shape.path_len = 0
+				shape.path_index = 0
+				shape.repath_timer = 0
+				shape.is_moving = !in_attack_range_of_tower(shape^, target_tower)
+			}
+		case .Train_Unit, .Set_Rally, .Build_Tower:
 		}
 	}
 

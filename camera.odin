@@ -152,16 +152,47 @@ focus_camera_on_control_group :: proc(
 	return true
 }
 
+start_camera_pan :: proc(
+	game: ^Game,
+	mouse: rl.Vector2,
+	button: rl.MouseButton,
+	screen_w, screen_h: i32,
+) {
+	game.camera.panning = true
+	game.camera.pan_button = button
+	game.camera.pan_anchor = screen_to_world(game, mouse, screen_w, screen_h)
+}
+
+apply_camera_pan_drag :: proc(game: ^Game, mouse: rl.Vector2, screen_w, screen_h: i32) {
+	if !game.camera.panning {
+		return
+	}
+	cur_world := screen_to_world(game, mouse, screen_w, screen_h)
+	game.camera.pos.x += game.camera.pan_anchor.x - cur_world.x
+	game.camera.pos.y += game.camera.pan_anchor.y - cur_world.y
+	game.camera.pos = clamp_camera_pos(game, game.camera.pos, game.camera.zoom, screen_w, screen_h)
+	// Re-sync anchor after clamping so hitting a map edge never creates drag dead-zone lag.
+	game.camera.pan_anchor = screen_to_world(game, mouse, screen_w, screen_h)
+}
+
 update_camera_input :: proc(game: ^Game, dt: f32) {
+	game.camera.rmb_click_released = false
 	if !game.camera.initialized || dt <= 0 {
 		return
 	}
 
 	screen_w := rl.GetScreenWidth()
 	screen_h := rl.GetScreenHeight()
+	pan_binding := effective_settings(game).pan_binding
+	pan_key_down :=
+		pan_binding.kind == .Key &&
+		pan_binding.key != .KEY_NULL &&
+		rl.IsKeyDown(pan_binding.key)
+	rmb_pan_enabled := pan_binding.kind == .Mouse && pan_binding.mouse == .RIGHT
 
-	// Jump back to Player HQ with Space or Home.
-	if rl.IsKeyPressed(.SPACE) || rl.IsKeyPressed(.HOME) {
+	// Jump back to Player HQ with Space (unless bound as Pan Key) or Home.
+	space_is_pan := pan_binding.kind == .Key && pan_binding.key == .SPACE
+	if rl.IsKeyPressed(.HOME) || (!space_is_pan && rl.IsKeyPressed(.SPACE)) {
 		focus_camera_on_player_base(game, screen_w, screen_h)
 	}
 
@@ -186,17 +217,52 @@ update_camera_input :: proc(game: ^Game, dt: f32) {
 		game.camera.pos.y += pan_y * speed
 	}
 
-	// Middle-mouse drag panning.
+	// Pan mode drag: MMB, bound mouse button (e.g. Mouse 4/5 or RMB drag), or (Pan Key + LMB).
 	mouse := rl.GetMousePosition()
-	if rl.IsMouseButtonPressed(.MIDDLE) {
-		game.camera.panning = true
-		game.camera.pan_anchor = screen_to_world(game, mouse, screen_w, screen_h)
+	minimap := layout_minimap(game, screen_w, screen_h)
+	over_minimap := minimap.visible && rl.CheckCollisionPointRec(mouse, minimap.panel_rect)
+
+	if !game.camera.panning && !game.selecting && !game.minimap_dragging {
+		if rl.IsMouseButtonPressed(.MIDDLE) {
+			start_camera_pan(game, mouse, .MIDDLE, screen_w, screen_h)
+		} else if pan_binding.kind == .Mouse &&
+		   pan_binding.mouse != .LEFT &&
+		   pan_binding.mouse != .RIGHT &&
+		   rl.IsMouseButtonPressed(pan_binding.mouse) {
+			start_camera_pan(game, mouse, pan_binding.mouse, screen_w, screen_h)
+		} else if pan_key_down && rl.IsMouseButtonPressed(.LEFT) {
+			start_camera_pan(game, mouse, .LEFT, screen_w, screen_h)
+		} else if rmb_pan_enabled &&
+		   !game.build_tower_mode &&
+		   !over_minimap &&
+		   rl.IsMouseButtonPressed(.RIGHT) {
+			game.camera.rmb_pan_pending = true
+			game.camera.rmb_press_screen = mouse
+			game.camera.pan_anchor = screen_to_world(game, mouse, screen_w, screen_h)
+		}
 	}
+
+	if game.camera.rmb_pan_pending {
+		if !rmb_pan_enabled || game.build_tower_mode {
+			game.camera.rmb_pan_pending = false
+		} else if rl.IsMouseButtonDown(.RIGHT) {
+			dx := mouse.x - game.camera.rmb_press_screen.x
+			dy := mouse.y - game.camera.rmb_press_screen.y
+			if dx * dx + dy * dy > SELECTION_DRAG_THRESHOLD * SELECTION_DRAG_THRESHOLD {
+				game.camera.rmb_pan_pending = false
+				game.camera.panning = true
+				game.camera.pan_button = .RIGHT
+				apply_camera_pan_drag(game, mouse, screen_w, screen_h)
+			}
+		} else {
+			game.camera.rmb_pan_pending = false
+			game.camera.rmb_click_released = true
+		}
+	}
+
 	if game.camera.panning {
-		if rl.IsMouseButtonDown(.MIDDLE) {
-			cur_world := screen_to_world(game, mouse, screen_w, screen_h)
-			game.camera.pos.x += game.camera.pan_anchor.x - cur_world.x
-			game.camera.pos.y += game.camera.pan_anchor.y - cur_world.y
+		if rl.IsMouseButtonDown(game.camera.pan_button) {
+			apply_camera_pan_drag(game, mouse, screen_w, screen_h)
 		} else {
 			game.camera.panning = false
 		}
@@ -211,9 +277,20 @@ update_camera_input :: proc(game: ^Game, dt: f32) {
 		after := screen_to_world(game, mouse, screen_w, screen_h)
 		game.camera.pos.x += before.x - after.x
 		game.camera.pos.y += before.y - after.y
+		if game.camera.panning {
+			game.camera.pan_anchor = screen_to_world(game, mouse, screen_w, screen_h)
+		}
 	}
 
 	game.camera.pos = clamp_camera_pos(game, game.camera.pos, game.camera.zoom, screen_w, screen_h)
+
+	if game.camera.panning {
+		rl.SetMouseCursor(.RESIZE_ALL)
+	} else if pan_key_down {
+		rl.SetMouseCursor(.POINTING_HAND)
+	} else {
+		rl.SetMouseCursor(.DEFAULT)
+	}
 }
 
 layout_minimap :: proc(game: ^Game, screen_w, screen_h: i32) -> (layout: Minimap_Layout) {
@@ -341,6 +418,18 @@ draw_minimap :: proc(game: ^Game) {
 		col := player_col if team == .Player else ai_col
 		rl.DrawRectangleRec(square_rect({bx, by}, b_sz), col)
 		rl.DrawRectangleLinesEx(square_rect({bx, by}, b_sz), 1, rl.WHITE)
+	}
+
+	// Towers.
+	for tower in game.towers {
+		if !tower_is_alive(tower) {
+			continue
+		}
+		tx := layout.map_rect.x + tower.pos.x * sx
+		ty := layout.map_rect.y + tower.pos.y * sy
+		col := player_col if tower.team == .Player else ai_col
+		rl.DrawPoly({tx, ty}, 4, 3.6, 0, col)
+		rl.DrawPolyLinesEx({tx, ty}, 4, 3.6, 0, 1.0, rl.WHITE)
 	}
 
 	// Units.

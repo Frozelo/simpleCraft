@@ -16,7 +16,7 @@ update_ai :: proc(game: ^Game, dt: f32) {
 	}
 	game.ai_think_timer = params.think_interval
 
-	// Macro: queue units at AI base when affordable.
+	// Macro: queue units at AI base when affordable, and fortify AI half with towers when ahead on economy.
 	ai_base := game.bases[.AI]
 	if base_is_alive(ai_base) && len(ai_base.queue) < params.queue_cap {
 		next_type := AI_BUILD_CYCLE[game.ai_train_cursor % len(AI_BUILD_CYCLE)]
@@ -43,6 +43,37 @@ update_ai :: proc(game: ^Game, dt: f32) {
 		centroid.x += shape.pos.x
 		centroid.y += shape.pos.y
 	}
+
+	// Build defensive towers on AI's own half once an army is established.
+	max_ai_towers := 1
+	switch effective_settings(game).ai_difficulty {
+	case .Easy:
+		max_ai_towers = 1
+	case .Normal:
+		max_ai_towers = 2
+	case .Hard:
+		max_ai_towers = 3
+	}
+	if base_is_alive(ai_base) &&
+	   total_ai_units >= 5 &&
+	   count_team_towers(game, .AI) < max_ai_towers &&
+	   game.resources[.AI] >= f32(TOWER_COST + 50) {
+		world_w, world_h := map_world_size(game)
+		dir_x := world_w * 0.5 - ai_base.pos.x
+		dir_y := world_h * 0.5 - ai_base.pos.y
+		candidates := [3]rl.Vector2 {
+			{ai_base.pos.x + dir_x * 0.34, ai_base.pos.y + dir_y * 0.34 - 130},
+			{ai_base.pos.x + dir_x * 0.34, ai_base.pos.y + dir_y * 0.34 + 130},
+			{ai_base.pos.x + dir_x * 0.52, ai_base.pos.y + dir_y * 0.52},
+		}
+		for pos in candidates {
+			if can_place_tower(game, .AI, pos) {
+				enqueue_base_command(game, .AI, .Build_Tower, target = pos)
+				break
+			}
+		}
+	}
+
 	if len(idle_ids) == 0 {
 		return
 	}

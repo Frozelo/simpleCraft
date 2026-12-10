@@ -22,10 +22,11 @@ draw :: proc(game: ^Game) {
 	draw_control_points(game)
 	draw_click_markers(game)
 	draw_bases(game)
+	world_mouse := screen_to_world(game, rl.GetMousePosition(), screen_w, screen_h)
+	draw_towers(game, world_mouse)
 
 	selection: rl.Rectangle
 	if show_hud && game.selecting {
-		world_mouse := screen_to_world(game, rl.GetMousePosition(), screen_w, screen_h)
 		selection = selection_rect(game.selection_start, world_mouse)
 		rl.DrawRectangleRec(selection, rl.Fade(rl.SKYBLUE, 0.2))
 	}
@@ -90,6 +91,9 @@ draw :: proc(game: ^Game) {
 
 	draw_projectiles(game)
 
+	if show_hud && game.build_tower_mode {
+		draw_tower_placement_preview(game, world_mouse, cam.zoom)
+	}
 	if show_hud && game.selecting {
 		rl.DrawRectangleLinesEx(selection, 1.0 / cam.zoom, rl.SKYBLUE)
 	}
@@ -368,7 +372,8 @@ draw_notice :: proc(game: ^Game) {
 
 	screen_width := rl.GetScreenWidth()
 	screen_height := rl.GetScreenHeight()
-	text := fmt.ctprintf("%s", PLACEMENT_BLOCKED_TEXT)
+	msg := game.notice_text if len(game.notice_text) > 0 else PLACEMENT_BLOCKED_TEXT
+	text := fmt.ctprintf("%s", msg)
 	font_size: i32 = 20
 	width := rl.MeasureText(text, font_size)
 	x := (screen_width - width) / 2
@@ -554,11 +559,14 @@ draw_mode_hud :: proc(game: ^Game) {
 	mode_width := rl.MeasureText(mode_text, 18)
 	rl.DrawText(mode_text, screen_width - mode_width - margin, 10, 18, mode_color)
 
-	controls_text: cstring = "ESC: Menu | Arrows/MMB: Pan | Wheel: Zoom | Space: HQ"
+	controls_text := fmt.ctprintf(
+		"ESC: Menu | %s / Arrows: Pan | Wheel: Zoom",
+		pan_binding_hud_hint(settings.pan_binding),
+	)
 	controls_width := rl.MeasureText(controls_text, 14)
 	rl.DrawText(controls_text, screen_width - controls_width - margin, 34, 14, rl.LIGHTGRAY)
 
-	cmd_text: cstring = "F1: Mode | R: Restart | B: Base | A: Atk | S: Stop"
+	cmd_text: cstring = "F1: Mode | R: Restart | B: Base | T: Tower | A: Atk | S: Stop"
 	cmd_width := rl.MeasureText(cmd_text, 14)
 	rl.DrawText(cmd_text, screen_width - cmd_width - margin, 52, 14, rl.GRAY)
 
@@ -724,6 +732,69 @@ draw_bases :: proc(game: ^Game) {
 	}
 }
 
+draw_towers :: proc(game: ^Game, world_mouse: rl.Vector2) {
+	tactical := effective_settings(game).visual_style == .Tactical
+	for tower in game.towers {
+		if !tower_is_alive(tower) {
+			continue
+		}
+		col := team_color(game, tower.team)
+		hovered := tower_contains_point(tower, world_mouse)
+		if tactical {
+			draw_tactical_tower(tower, col, hovered)
+			continue
+		}
+
+		if hovered {
+			rl.DrawCircleLinesV(tower.pos, TOWER_ATTACK_RANGE, rl.Fade(col, 0.45))
+		}
+		draw_col := rl.WHITE if tower.hit_flash > 0 else col
+		rl.DrawPoly(tower.pos, 8, TOWER_SIZE * 0.48, 22.5, rl.Fade(draw_col, 0.35))
+		rl.DrawPolyLinesEx(tower.pos, 8, TOWER_SIZE * 0.48, 22.5, 2.5, draw_col)
+		tip := local_to_world(tower.pos, tower.facing, TOWER_SIZE * 0.52, 0)
+		rl.DrawLineEx(tower.pos, tip, 3.0, draw_col)
+		rl.DrawCircleV(tower.pos, 5, draw_col)
+
+		if tower.hp < tower.max_hp || hovered {
+			ratio := clamp(tower.hp / tower.max_hp, 0, 1)
+			bar_w := TOWER_SIZE + 8
+			bar_h: f32 = 5
+			bar_x := tower.pos.x - bar_w * 0.5
+			bar_y := tower.pos.y - TOWER_SIZE * 0.5 - 11
+			rl.DrawRectangleRec({bar_x - 1, bar_y - 1, bar_w + 2, bar_h + 2}, {20, 20, 24, 220})
+			rl.DrawRectangleRec({bar_x, bar_y, bar_w * ratio, bar_h}, hp_status_color(ratio))
+		}
+	}
+}
+
+draw_tower_placement_preview :: proc(game: ^Game, world_mouse: rl.Vector2, cam_zoom: f32) {
+	// Draw the half-map territory divider line so the player clearly sees their build zone.
+	p0, p1 := team_half_divider_segment(game)
+	player_col := team_color(game, .Player)
+	line_w := max(f32(1.5), 2.5 / max(cam_zoom, 0.25))
+	rl.DrawLineEx(p0, p1, line_w * 2.4, rl.Fade(player_col, 0.14))
+	rl.DrawLineEx(p0, p1, line_w, rl.Fade(player_col, 0.65))
+
+	err := validate_tower_placement(game, .Player, world_mouse)
+	valid := err == .Ok
+	ghost_col := player_col if valid else rl.Color{235, 72, 72, 255}
+
+	rl.DrawCircleV(world_mouse, TOWER_ATTACK_RANGE, rl.Fade(ghost_col, 0.08))
+	rl.DrawCircleLinesV(world_mouse, TOWER_ATTACK_RANGE, rl.Fade(ghost_col, 0.65))
+	rl.DrawPoly(world_mouse, 8, TOWER_SIZE * 0.46, 22.5, rl.Fade(ghost_col, 0.28))
+	rl.DrawPolyLinesEx(world_mouse, 8, TOWER_SIZE * 0.46, 22.5, 2.0, rl.Fade(ghost_col, 0.92))
+	rl.DrawCircleV(world_mouse, 6, rl.Fade(ghost_col, 0.85))
+
+	label: cstring =
+		fmt.ctprintf("Build Tower (%d)  [LMB] Place  [RMB/ESC] Cancel", TOWER_COST) if valid else fmt.ctprintf("%s", tower_placement_error_text(err))
+	font_sz: i32 = 14
+	tw := rl.MeasureText(label, font_sz)
+	lx := i32(world_mouse.x) - tw / 2
+	ly := i32(world_mouse.y - TOWER_SIZE * 0.5) - 26
+	rl.DrawRectangleRounded({f32(lx - 6), f32(ly - 3), f32(tw + 12), 20}, 0.25, 4, {16, 18, 26, 215})
+	rl.DrawText(label, lx, ly, font_sz, rl.RAYWHITE if valid else rl.Color{255, 130, 130, 255})
+}
+
 draw_strategy_hud :: proc(game: ^Game) {
 	if !has_active_bases(game) {
 		return
@@ -819,9 +890,9 @@ draw_strategy_hud :: proc(game: ^Game) {
 		}
 
 		// Styled 3D keycap shortcut badge directly next to the unit icon.
-		key_w: f32 = 30
+		key_w: f32 = 28
 		key_h: f32 = 26
-		key_x := icon_well.x + icon_well.width + 14
+		key_x := icon_well.x + icon_well.width + 10
 		key_y := icon_well.y + (icon_well.height - key_h) * 0.5 - 1
 		key_shadow := rl.Rectangle{key_x, key_y + 3, key_w, key_h}
 		key_cap := rl.Rectangle{key_x, key_y, key_w, key_h}
@@ -853,6 +924,64 @@ draw_strategy_hud :: proc(game: ^Game) {
 			13,
 			cost_col,
 		)
+	}
+
+	// Fourth card: [T] Defense Tower placement button.
+	{
+		t_rect := layout.tower_btn_rect
+		t_count := count_team_towers(game, .Player)
+		t_affordable := (game.mode != .Match || game.resources[.Player] >= f32(TOWER_COST)) && t_count < MAX_TOWERS_PER_TEAM
+		t_hovered := rl.CheckCollisionPointRec(mouse, t_rect)
+		t_active := game.build_tower_mode
+
+		card_bg: rl.Color
+		card_border: rl.Color
+		if t_active {
+			card_bg = {52, 62, 78, 252}
+			card_border = rl.GOLD
+		} else if !t_affordable {
+			card_bg = {28, 30, 38, 225}
+			card_border = {54, 58, 70, 200}
+		} else if t_hovered {
+			card_bg = {46, 52, 68, 250}
+			card_border = rl.GOLD
+		} else {
+			card_bg = {33, 37, 48, 242}
+			card_border = {74, 82, 102, 225}
+		}
+		rl.DrawRectangleRounded(t_rect, 0.14, 5, card_bg)
+		rl.DrawRectangleRoundedLinesEx(t_rect, 0.14, 5, 1.5 if (t_active || (t_hovered && t_affordable)) else 1.0, card_border)
+
+		icon_well := rl.Rectangle{t_rect.x + 8, t_rect.y + 7, 38, 36}
+		rl.DrawRectangleRounded(icon_well, 0.2, 4, {20, 23, 30, 235})
+		rl.DrawRectangleRoundedLinesEx(icon_well, 0.2, 4, 1, {52, 58, 74, 210})
+		icon_center := rl.Vector2{icon_well.x + icon_well.width * 0.5, icon_well.y + icon_well.height * 0.5}
+		icon_col := player_col if t_affordable else rl.Fade(player_col, 0.42)
+		if tactical {
+			draw_tactical_tower_icon(icon_center, 22, icon_col)
+		} else {
+			rl.DrawPoly(icon_center, 8, 9, 22.5, icon_col)
+		}
+
+		key_w: f32 = 28
+		key_h: f32 = 26
+		key_x := icon_well.x + icon_well.width + 10
+		key_y := icon_well.y + (icon_well.height - key_h) * 0.5 - 1
+		rl.DrawRectangleRounded({key_x, key_y + 3, key_w, key_h}, 0.28, 4, {14, 16, 22, 245})
+		cap_bg := rl.Color{74, 84, 108, 255} if (t_active || (t_hovered && t_affordable)) else rl.Color{46, 52, 66, 250}
+		cap_border := rl.GOLD if (t_active || (t_hovered && t_affordable)) else (rl.Color{116, 128, 156, 240} if t_affordable else rl.Color{62, 66, 80, 210})
+		rl.DrawRectangleRounded({key_x, key_y, key_w, key_h}, 0.28, 4, cap_bg)
+		rl.DrawRectangleRoundedLinesEx({key_x, key_y, key_w, key_h}, 0.28, 4, 1.2, cap_border)
+
+		t_key: cstring = "T"
+		kw := rl.MeasureText(t_key, 16)
+		rl.DrawText(t_key, i32(key_x) + (i32(key_w) - kw) / 2, i32(key_y) + (i32(key_h) - 16) / 2, 16, rl.GOLD if (t_affordable || t_active) else rl.GRAY)
+
+		rl.DrawText("Tower", i32(t_rect.x) + 8, i32(t_rect.y) + 49, 13, rl.RAYWHITE if t_affordable else rl.GRAY)
+		cost_text := fmt.ctprintf("%d", TOWER_COST)
+		cost_w := rl.MeasureText(cost_text, 13)
+		cost_col := rl.Color{120, 230, 150, 255} if t_affordable else rl.Color{215, 90, 90, 220}
+		rl.DrawText(cost_text, i32(t_rect.x + t_rect.width) - cost_w - 8, i32(t_rect.y) + 49, 13, cost_col)
 	}
 
 	// Build queue slots + progress bar.

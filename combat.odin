@@ -3,12 +3,44 @@ package game
 import "core:math"
 import rl "vendor:raylib"
 
-find_shape_index_by_id :: proc(game: ^Game, id: u32) -> (int, bool) {
+rebuild_shape_id_index :: proc(game: ^Game) {
+	clear(&game.shape_index_by_id)
+	if cap(game.shape_index_by_id) < len(game.shapes) {
+		reserve(&game.shape_index_by_id, len(game.shapes))
+	}
+	for shape, i in game.shapes {
+		if shape.id != 0 {
+			game.shape_index_by_id[shape.id] = i
+		}
+	}
+	game.shape_index_valid = true
+	game.shape_index_len = len(game.shapes)
+}
+
+invalidate_shape_id_index :: proc(game: ^Game) {
+	game.shape_index_valid = false
+	game.shape_index_len = -1
+}
+
+find_shape_index_by_id :: proc(game: ^Game, id: u32, include_dead: bool = false) -> (int, bool) {
 	if id == 0 {
 		return -1, false
 	}
+
+	if game.shape_index_valid && game.shape_index_len == len(game.shapes) {
+		idx, ok := game.shape_index_by_id[id]
+		if !ok || idx < 0 || idx >= len(game.shapes) {
+			return -1, false
+		}
+		shape := game.shapes[idx]
+		if shape.id == id && (include_dead || shape.hp > 0) {
+			return idx, true
+		}
+		return -1, false
+	}
+
 	for shape, i in game.shapes {
-		if shape.id == id && shape.hp > 0 {
+		if shape.id == id && (include_dead || shape.hp > 0) {
 			return i, true
 		}
 	}
@@ -135,15 +167,40 @@ update_combat_targets :: proc(game: ^Game) {
 					shape.target_id = enemy_id
 				}
 			}
+		case .Tower:
+			tower_idx, ok := find_tower_index_by_id(game, shape.target_id)
+			if !ok || game.towers[tower_idx].team == shape.team {
+				shape.target_kind = .None
+				shape.target_id = 0
+			} else if shape.order != .Attack_Target {
+				aggro_tower := def.aggro_range + TOWER_SIZE * 0.5
+				dx := game.towers[tower_idx].pos.x - shape.pos.x
+				dy := game.towers[tower_idx].pos.y - shape.pos.y
+				if dx * dx + dy * dy > aggro_tower * aggro_tower {
+					shape.target_kind = .None
+					shape.target_id = 0
+				} else if enemy_id, found := find_nearest_enemy_in_range(game, i, def.aggro_range); found {
+					shape.target_kind = .Unit
+					shape.target_id = enemy_id
+				}
+			}
 		case .None:
 			shape.target_id = 0
 		}
 
-		// Auto-acquire nearest enemy unit (or enemy base) inside aggro range.
+		// Auto-acquire nearest enemy unit, enemy tower, or enemy base inside aggro range.
 		if shape.target_kind == .None && (shape.order == .Idle || shape.order == .Attack_Move) {
 			if enemy_id, found := find_nearest_enemy_in_range(game, i, def.aggro_range); found {
 				shape.target_kind = .Unit
 				shape.target_id = enemy_id
+			} else if tower_id, found_tower := find_nearest_enemy_tower_in_range(
+				game,
+				shape.pos,
+				shape.team,
+				def.aggro_range,
+			); found_tower {
+				shape.target_kind = .Tower
+				shape.target_id = tower_id
 			} else {
 				foe_base := game.bases[foe_team]
 				if base_is_alive(foe_base) {
@@ -174,6 +231,28 @@ update_combat_targets :: proc(game: ^Game) {
 					shape.is_moving = true
 				} else if shape.path_len == 0 || shape.repath_timer <= 0 {
 					assign_unit_path(game, shape, target.pos)
+					shape.repath_timer = REPATH_INTERVAL
+				}
+				continue
+			}
+			shape.target_kind = .None
+			shape.target_id = 0
+		} else if shape.target_kind == .Tower {
+			tower_idx, ok := find_tower_index_by_id(game, shape.target_id)
+			if ok {
+				foe_tower := game.towers[tower_idx]
+				if in_attack_range_of_tower(shape^, foe_tower) {
+					shape.target = shape.pos
+					shape.path_len = 0
+					shape.path_index = 0
+					shape.is_moving = false
+				} else if !tile_map_active(game.tile_map) || has_line_of_sight(game.tile_map, shape.pos, foe_tower.pos) {
+					shape.target = foe_tower.pos
+					shape.path_len = 0
+					shape.path_index = 0
+					shape.is_moving = true
+				} else if shape.path_len == 0 || shape.repath_timer <= 0 {
+					assign_unit_path(game, shape, foe_tower.pos)
 					shape.repath_timer = REPATH_INTERVAL
 				}
 				continue
@@ -331,6 +410,42 @@ update_attacks :: proc(game: ^Game, dt: f32) {
 					},
 				)
 			}
+		case .Tower:
+			tower_idx, ok := find_tower_index_by_id(game, shape.target_id)
+			if !ok || game.towers[tower_idx].team == shape.team {
+				continue
+			}
+			foe_tower := &game.towers[tower_idx]
+			if !in_attack_range_of_tower(shape^, foe_tower^) {
+				continue
+			}
+			if foe_tower.pos != shape.pos {
+				shape.facing = math.atan2(foe_tower.pos.y - shape.pos.y, foe_tower.pos.x - shape.pos.x)
+			}
+			if shape.attack_timer > 0 {
+				continue
+			}
+
+			shape.attack_timer = def.attack_cooldown
+			shape.attack_flash = ATTACK_FLASH_DURATION
+			if def.projectile_speed <= 0 {
+				apply_tower_damage(foe_tower, def.attack_damage)
+			} else {
+				append(
+					&game.projectiles,
+					Projectile {
+						team = shape.team,
+						pos = shape.pos,
+						prev_pos = shape.pos,
+						target_kind = .Tower,
+						target_id = shape.target_id,
+						last_target_pos = foe_tower.pos,
+						speed = def.projectile_speed,
+						damage = def.attack_damage,
+						alive = true,
+					},
+				)
+			}
 		case .None:
 		}
 	}
@@ -347,14 +462,23 @@ advance_projectiles :: proc(game: ^Game, dt: f32) {
 		}
 
 		target_idx := -1
+		tower_idx := -1
 		valid_unit := false
 		valid_base := false
+		valid_tower := false
 
 		if proj.target_kind == .Base {
 			foe_base := game.bases[proj.target_base]
 			if base_is_alive(foe_base) && proj.target_base != proj.team {
 				valid_base = true
 				proj.last_target_pos = foe_base.pos
+			}
+		} else if proj.target_kind == .Tower {
+			idx, has_tower := find_tower_index_by_id(game, proj.target_id)
+			if has_tower && game.towers[idx].team != proj.team {
+				tower_idx = idx
+				valid_tower = true
+				proj.last_target_pos = game.towers[idx].pos
 			}
 		} else {
 			idx, has_target := find_shape_index_by_id(game, proj.target_id)
@@ -374,6 +498,8 @@ advance_projectiles :: proc(game: ^Game, dt: f32) {
 			proj.pos = proj.last_target_pos
 			if valid_base {
 				apply_base_damage(&game.bases[proj.target_base], proj.damage)
+			} else if valid_tower {
+				apply_tower_damage(&game.towers[tower_idx], proj.damage)
 			} else if valid_unit {
 				apply_damage(&game.shapes[target_idx], proj.damage)
 			}
@@ -419,6 +545,7 @@ remove_dead_shapes :: proc(game: ^Game) {
 
 	resize(&game.shapes, kept)
 	invalidate_spatial_grid(&game.spatial_grid)
+	invalidate_shape_id_index(game)
 	// Compaction can change indices used to recognize a double click.
 	game.has_last_click = false
 	remove_ids_from_control_groups(game, removed[:])

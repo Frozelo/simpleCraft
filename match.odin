@@ -4,12 +4,14 @@ import rl "vendor:raylib"
 
 reset_match :: proc(game: ^Game, seed: u64 = DEFAULT_SIM_SEED) {
 	clear(&game.shapes)
+	clear(&game.towers)
 	clear(&game.projectiles)
 	clear(&game.click_markers)
 	clear(&game.commands)
 	clear(&game.command_unit_ids)
 	clear(&game.control_points)
 	invalidate_spatial_grid(&game.spatial_grid)
+	invalidate_shape_id_index(game)
 	settings := effective_settings(game)
 	start_res := starting_energy_amount(settings.starting_energy)
 	ai_params := ai_difficulty_params(settings.ai_difficulty)
@@ -25,11 +27,13 @@ reset_match :: proc(game: ^Game, seed: u64 = DEFAULT_SIM_SEED) {
 	}
 
 	game.next_shape_id = 0
+	game.next_tower_id = 0
 	game.tick = 0
 	game.sim_accumulator = 0
 	game.selection_start = {}
 	game.selecting = false
 	game.attack_move_targeting = false
+	game.build_tower_mode = false
 	game.last_click_at = 0
 	game.last_click_shape_index = 0
 	game.has_last_click = false
@@ -37,7 +41,10 @@ reset_match :: proc(game: ^Game, seed: u64 = DEFAULT_SIM_SEED) {
 	game.has_last_group = false
 	game.minimap_dragging = false
 	game.camera.panning = false
+	game.camera.rmb_pan_pending = false
+	game.camera.rmb_click_released = false
 	game.notice_remaining = 0
+	game.notice_text = ""
 	game.mode = .Match
 	game.match_state = .Playing
 	game.active_level = game.selected_level

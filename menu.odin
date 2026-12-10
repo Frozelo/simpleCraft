@@ -27,8 +27,19 @@ Setting_Id :: enum u8 {
 	HP_Bar_Mode,
 	Color_Palette,
 	Visual_Style,
+	Pan_Key,
 	Show_Grid,
 	Show_Perf_HUD,
+}
+
+PAN_BINDING_PRESETS := [7]Pan_Binding {
+	{kind = .Key, key = .LEFT_ALT},
+	{kind = .Key, key = .SPACE},
+	{kind = .Key, key = .LEFT_CONTROL},
+	{kind = .Mouse, mouse = .MIDDLE},
+	{kind = .Mouse, mouse = .SIDE},
+	{kind = .Mouse, mouse = .EXTRA},
+	{kind = .Mouse, mouse = .RIGHT},
 }
 
 Menu_Button :: struct {
@@ -67,6 +78,7 @@ default_settings :: proc() -> Game_Settings {
 		hp_bar_mode     = .Damaged_Or_Selected,
 		color_palette   = .Classic,
 		visual_style    = .Tactical,
+		pan_binding     = {kind = .Key, key = .LEFT_ALT},
 		show_grid       = false,
 		show_perf_hud   = true,
 	}
@@ -135,8 +147,12 @@ enter_main_menu :: proc(game: ^Game) {
 	game.screen = .Main_Menu
 	game.selecting = false
 	game.attack_move_targeting = false
+	game.build_tower_mode = false
 	game.minimap_dragging = false
 	game.camera.panning = false
+	game.camera.rmb_pan_pending = false
+	game.camera.rmb_click_released = false
+	game.rebinding_pan_key = false
 }
 
 start_level :: proc(game: ^Game, level: Level_Id, mode: Game_Mode = .Match) {
@@ -146,11 +162,13 @@ start_level :: proc(game: ^Game, level: Level_Id, mode: Game_Mode = .Match) {
 	game.mode = mode
 	game.match_state = .Playing
 	game.screen = .Playing
+	game.rebinding_pan_key = false
 }
 
 open_settings :: proc(game: ^Game, return_to: Screen_State) {
 	ensure_settings(game)
 	game.settings_return = return_to
+	game.rebinding_pan_key = false
 	game.screen = .Settings
 }
 
@@ -159,11 +177,39 @@ toggle_pause :: proc(game: ^Game) {
 		game.screen = .Pause
 		game.selecting = false
 		game.attack_move_targeting = false
+		game.build_tower_mode = false
 		game.minimap_dragging = false
 		game.camera.panning = false
+		game.camera.rmb_pan_pending = false
+		game.camera.rmb_click_released = false
+		game.rebinding_pan_key = false
 	} else if game.screen == .Pause {
 		game.screen = .Playing
 	}
+}
+
+apply_pan_key_rebind :: proc(game: ^Game, key: rl.KeyboardKey) -> bool {
+	if !game.rebinding_pan_key || key == .KEY_NULL {
+		return false
+	}
+	ensure_settings(game)
+	if key == .ESCAPE {
+		game.rebinding_pan_key = false
+		return true
+	}
+	game.settings.pan_binding = {kind = .Key, key = key}
+	game.rebinding_pan_key = false
+	return true
+}
+
+apply_pan_mouse_rebind :: proc(game: ^Game, button: rl.MouseButton) -> bool {
+	if !game.rebinding_pan_key || button == .LEFT {
+		return false
+	}
+	ensure_settings(game)
+	game.settings.pan_binding = {kind = .Mouse, mouse = button}
+	game.rebinding_pan_key = false
+	return true
 }
 
 cycle_setting :: proc(game: ^Game, id: Setting_Id, delta: int) {
@@ -195,11 +241,91 @@ cycle_setting :: proc(game: ^Game, id: Setting_Id, delta: int) {
 		n := len(Visual_Style)
 		idx := (int(game.settings.visual_style) + step + n) % n
 		game.settings.visual_style = Visual_Style(idx)
+	case .Pan_Key:
+		n := len(PAN_BINDING_PRESETS)
+		cur := -1
+		for preset, i in PAN_BINDING_PRESETS {
+			if preset == game.settings.pan_binding {
+				cur = i
+				break
+			}
+		}
+		next_idx := 0 if cur < 0 else (cur + step + n) % n
+		game.settings.pan_binding = PAN_BINDING_PRESETS[next_idx]
+		game.rebinding_pan_key = false
 	case .Show_Grid:
 		game.settings.show_grid = !game.settings.show_grid
 	case .Show_Perf_HUD:
 		game.settings.show_perf_hud = !game.settings.show_perf_hud
 	}
+}
+
+keyboard_key_label :: proc(key: rl.KeyboardKey) -> cstring {
+	#partial switch key {
+	case .KEY_NULL:
+		return "None"
+	case .LEFT_ALT:
+		return "L-Alt"
+	case .RIGHT_ALT:
+		return "R-Alt"
+	case .LEFT_CONTROL:
+		return "L-Ctrl"
+	case .RIGHT_CONTROL:
+		return "R-Ctrl"
+	case .LEFT_SHIFT:
+		return "L-Shift"
+	case .RIGHT_SHIFT:
+		return "R-Shift"
+	case .SPACE:
+		return "Space"
+	case .TAB:
+		return "Tab"
+	case .CAPS_LOCK:
+		return "Caps"
+	case .GRAVE:
+		return "~"
+	}
+	return fmt.ctprintf("%v", key)
+}
+
+mouse_button_label :: proc(button: rl.MouseButton) -> cstring {
+	switch button {
+	case .LEFT:
+		return "LMB"
+	case .RIGHT:
+		return "RMB"
+	case .MIDDLE:
+		return "MMB"
+	case .SIDE:
+		return "Mouse 4"
+	case .EXTRA:
+		return "Mouse 5"
+	case .FORWARD:
+		return "Mouse Fwd"
+	case .BACK:
+		return "Mouse Back"
+	}
+	return "Mouse"
+}
+
+pan_binding_label :: proc(binding: Pan_Binding) -> cstring {
+	switch binding.kind {
+	case .Key:
+		return fmt.ctprintf("%s + LMB", keyboard_key_label(binding.key))
+	case .Mouse:
+		return mouse_button_label(binding.mouse)
+	}
+	return ""
+}
+
+pan_binding_hud_hint :: proc(binding: Pan_Binding) -> cstring {
+	switch binding.kind {
+	case .Key:
+		return fmt.ctprintf("%s+LMB", keyboard_key_label(binding.key))
+	case .Mouse:
+		return mouse_button_label(binding.mouse)
+	}
+	return ""
 }
 
 setting_label :: proc(id: Setting_Id) -> cstring {
@@ -216,6 +342,8 @@ setting_label :: proc(id: Setting_Id) -> cstring {
 		return "Team Colors"
 	case .Visual_Style:
 		return "Unit Visuals"
+	case .Pan_Key:
+		return "Pan Camera"
 	case .Show_Grid:
 		return "Tactical Grid"
 	case .Show_Perf_HUD:
@@ -280,6 +408,8 @@ setting_value_text :: proc(settings: Game_Settings, id: Setting_Id) -> cstring {
 		case .Classic:
 			return "Classic Shapes"
 		}
+	case .Pan_Key:
+		return pan_binding_label(settings.pan_binding)
 	case .Show_Grid:
 		return "On" if settings.show_grid else "Off"
 	case .Show_Perf_HUD:
@@ -402,11 +532,11 @@ layout_settings :: proc(
 	screen_w, screen_h: i32,
 ) -> (
 	panel: rl.Rectangle,
-	rows: [8]Settings_Row_Layout,
+	rows: [9]Settings_Row_Layout,
 	buttons: [2]Menu_Button,
 ) {
 	panel_w := min(f32(580), f32(screen_w) - 40)
-	panel_h := min(f32(548), f32(screen_h) - 40)
+	panel_h := min(f32(566), f32(screen_h) - 40)
 	panel = {
 		x      = (f32(screen_w) - panel_w) * 0.5,
 		y      = (f32(screen_h) - panel_h) * 0.5,
@@ -415,20 +545,21 @@ layout_settings :: proc(
 	}
 
 	pad: f32 = 28
-	row_h: f32 = 38
-	row_gap: f32 = 7
-	start_y := panel.y + 76
+	row_h: f32 = 35
+	row_gap: f32 = 6
+	start_y := panel.y + 72
 	ctrl_w: f32 = 230
 	arrow_w: f32 = 34
 	val_w := ctrl_w - arrow_w * 2 - 8
 
-	ids := [8]Setting_Id {
+	ids := [9]Setting_Id {
 		.AI_Difficulty,
 		.Game_Speed,
 		.Starting_Energy,
 		.HP_Bar_Mode,
 		.Color_Palette,
 		.Visual_Style,
+		.Pan_Key,
 		.Show_Grid,
 		.Show_Perf_HUD,
 	}
@@ -582,6 +713,7 @@ execute_menu_action :: proc(game: ^Game, action: Menu_Action) {
 	case .Main_Menu:
 		enter_main_menu(game)
 	case .Back:
+		game.rebinding_pan_key = false
 		if game.settings_return == .Pause {
 			game.selected_level = game.active_level
 			game.screen = .Pause
@@ -591,6 +723,7 @@ execute_menu_action :: proc(game: ^Game, action: Menu_Action) {
 	case .Reset_Defaults:
 		game.settings = default_settings()
 		game.settings_initialized = true
+		game.rebinding_pan_key = false
 	case .Launch_Level_Match:
 		start_level(game, game.selected_level, .Match)
 	case .Launch_Level_Sandbox:
@@ -652,21 +785,34 @@ handle_menu_click :: proc(game: ^Game, mouse: rl.Vector2, screen_w, screen_h: i3
 		_, rows, buttons := layout_settings(screen_w, screen_h)
 		for row in rows {
 			if rl.CheckCollisionPointRec(mouse, row.prev_rect) {
+				game.rebinding_pan_key = false
 				cycle_setting(game, row.id, -1)
 				return true
 			}
-			if rl.CheckCollisionPointRec(mouse, row.next_rect) ||
-			   rl.CheckCollisionPointRec(mouse, row.value_rect) {
+			if rl.CheckCollisionPointRec(mouse, row.next_rect) {
+				game.rebinding_pan_key = false
 				cycle_setting(game, row.id, 1)
+				return true
+			}
+			if rl.CheckCollisionPointRec(mouse, row.value_rect) {
+				if row.id == .Pan_Key {
+					ensure_settings(game)
+					game.rebinding_pan_key = !game.rebinding_pan_key
+				} else {
+					game.rebinding_pan_key = false
+					cycle_setting(game, row.id, 1)
+				}
 				return true
 			}
 		}
 		for btn in buttons {
 			if rl.CheckCollisionPointRec(mouse, btn.rect) {
+				game.rebinding_pan_key = false
 				execute_menu_action(game, btn.action)
 				return true
 			}
 		}
+		game.rebinding_pan_key = false
 		return false
 
 	case .Pause:
@@ -683,6 +829,44 @@ handle_menu_click :: proc(game: ^Game, mouse: rl.Vector2, screen_w, screen_h: i3
 }
 
 handle_menu_input :: proc(game: ^Game) {
+	if game.screen == .Settings && game.rebinding_pan_key {
+		if rl.IsKeyPressed(.ESCAPE) {
+			apply_pan_key_rebind(game, .ESCAPE)
+			return
+		}
+		// Check bare modifier keys explicitly as well as GetKeyPressed() for full platform compatibility.
+		mod_keys := [6]rl.KeyboardKey {
+			.LEFT_ALT,
+			.RIGHT_ALT,
+			.LEFT_CONTROL,
+			.RIGHT_CONTROL,
+			.LEFT_SHIFT,
+			.RIGHT_SHIFT,
+		}
+		for mk in mod_keys {
+			if rl.IsKeyPressed(mk) {
+				apply_pan_key_rebind(game, mk)
+				return
+			}
+		}
+		if key := rl.GetKeyPressed(); key != .KEY_NULL {
+			apply_pan_key_rebind(game, key)
+			return
+		}
+		mouse_buttons := [6]rl.MouseButton{.MIDDLE, .RIGHT, .SIDE, .EXTRA, .FORWARD, .BACK}
+		for mb in mouse_buttons {
+			if rl.IsMouseButtonPressed(mb) {
+				apply_pan_mouse_rebind(game, mb)
+				return
+			}
+		}
+		if rl.IsMouseButtonPressed(.LEFT) {
+			handle_menu_click(game, rl.GetMousePosition(), rl.GetScreenWidth(), rl.GetScreenHeight())
+			return
+		}
+		return
+	}
+
 	if rl.IsKeyPressed(.ESCAPE) {
 		switch game.screen {
 		case .Pause:
@@ -890,14 +1074,18 @@ draw_menu :: proc(game: ^Game) {
 			rl.DrawRectangleRounded(row.row_rect, 0.16, 4, {28, 32, 42, 220})
 
 			label := setting_label(row.id)
-			rl.DrawText(label, i32(row.row_rect.x) + 14, i32(row.row_rect.y) + 11, 17, rl.LIGHTGRAY)
+			rl.DrawText(label, i32(row.row_rect.x) + 14, i32(row.row_rect.y) + 9, 16, rl.LIGHTGRAY)
 
-			draw_setting_pill(row.prev_rect, "<", mouse)
-			draw_setting_pill(row.value_rect, setting_value_text(settings, row.id), mouse)
-			draw_setting_pill(row.next_rect, ">", mouse)
+			draw_setting_pill(row.prev_rect, "<", mouse, false)
+			if row.id == .Pan_Key && game.rebinding_pan_key {
+				draw_setting_pill(row.value_rect, "Key / Mouse...", mouse, true)
+			} else {
+				draw_setting_pill(row.value_rect, setting_value_text(settings, row.id), mouse, false)
+			}
+			draw_setting_pill(row.next_rect, ">", mouse, false)
 		}
 
-		note: cstring = "* Starting Energy applies on next match or restart"
+		note: cstring = "* Click Pan Camera value to bind any key or mouse button (ESC cancels)"
 		note_w := rl.MeasureText(note, 13)
 		rl.DrawText(
 			note,
@@ -930,16 +1118,17 @@ draw_menu :: proc(game: ^Game) {
 	}
 }
 
-draw_setting_pill :: proc(rect: rl.Rectangle, text: cstring, mouse: rl.Vector2) {
+draw_setting_pill :: proc(rect: rl.Rectangle, text: cstring, mouse: rl.Vector2, active: bool = false) {
 	hovered := rl.CheckCollisionPointRec(mouse, rect)
-	bg := rl.Color{56, 62, 80, 245} if hovered else rl.Color{38, 42, 54, 240}
-	border := rl.GOLD if hovered else rl.Color{74, 82, 102, 220}
+	bg := rl.Color{70, 62, 36, 250} if active else (rl.Color{56, 62, 80, 245} if hovered else rl.Color{38, 42, 54, 240})
+	border := rl.GOLD if (active || hovered) else rl.Color{74, 82, 102, 220}
 	rl.DrawRectangleRounded(rect, 0.2, 4, bg)
-	rl.DrawRectangleRoundedLinesEx(rect, 0.2, 4, 1.2 if hovered else 1.0, border)
+	rl.DrawRectangleRoundedLinesEx(rect, 0.2, 4, 1.5 if active else (1.2 if hovered else 1.0), border)
 
 	font_size: i32 = 15
 	tw := rl.MeasureText(text, font_size)
 	tx := i32(rect.x) + (i32(rect.width) - tw) / 2
 	ty := i32(rect.y) + (i32(rect.height) - font_size) / 2
-	rl.DrawText(text, tx, ty, font_size, rl.WHITE if hovered else rl.RAYWHITE)
+	text_col := rl.GOLD if active else (rl.WHITE if hovered else rl.RAYWHITE)
+	rl.DrawText(text, tx, ty, font_size, text_col)
 }

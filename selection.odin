@@ -421,13 +421,13 @@ layout_production_panel :: proc(
 	}
 
 	pad: f32 = 10
-	card_w: f32 = 106
+	card_w: f32 = 98
 	card_h: f32 = 68
-	card_gap: f32 = 8
+	card_gap: f32 = 7
 	slot_size: f32 = 26
 	slot_gap: f32 = 6
 
-	panel_w := pad * 2 + card_w * 3 + card_gap * 2
+	panel_w := pad * 2 + card_w * 4 + card_gap * 3
 	panel_h: f32 = 142
 	panel_x := f32(screen_width) - panel_w - 12
 	panel_y := f32(screen_height) - panel_h - 12
@@ -452,6 +452,12 @@ layout_production_panel :: proc(
 			hotkey     = spec.hotkey,
 			rect       = {x = cx, y = cards_y, width = card_w, height = card_h},
 		}
+	}
+	layout.tower_btn_rect = {
+		x      = panel_x + pad + 3 * (card_w + card_gap),
+		y      = cards_y,
+		width  = card_w,
+		height = card_h,
 	}
 
 	queue_y := cards_y + card_h + 10
@@ -483,6 +489,12 @@ production_panel_click :: proc(
 			enqueue_base_command(game, .Player, .Train_Unit, shape_type = btn.shape_type)
 			return true
 		}
+	}
+
+	if rl.CheckCollisionPointRec(mouse, layout.tower_btn_rect) {
+		game.attack_move_targeting = false
+		game.build_tower_mode = !game.build_tower_mode
+		return true
 	}
 
 	// Consume clicks on panel background so HQ stays selected.

@@ -47,6 +47,7 @@ step_simulation :: proc(game: ^Game, dt: f32) {
 	update_economy(game, dt)
 	update_bases(game, dt)
 	update_ai(game, dt)
+	rebuild_shape_id_index(game)
 	process_commands(game)
 	rebuild_spatial_grid(&game.spatial_grid, game.shapes[:], world_w, world_h)
 	update_combat_targets(game)
@@ -54,8 +55,10 @@ step_simulation :: proc(game: ^Game, dt: f32) {
 	rebuild_spatial_grid(&game.spatial_grid, game.shapes[:], world_w, world_h)
 	apply_separation(game, dt)
 	update_attacks(game, dt)
+	update_towers(game, dt)
 	advance_projectiles(game, dt)
 	remove_dead_shapes(game)
+	remove_dead_towers(game)
 	check_match_state(game)
 	advance_notice(game, dt)
 	advance_click_markers(game, dt)
@@ -70,8 +73,13 @@ advance_notice :: proc(game: ^Game, dt: f32) {
 	game.notice_remaining = max(0, game.notice_remaining - dt)
 }
 
-show_placement_notice :: proc(game: ^Game) {
+show_notice :: proc(game: ^Game, text: string) {
+	game.notice_text = text
 	game.notice_remaining = NOTICE_DURATION
+}
+
+show_placement_notice :: proc(game: ^Game) {
+	show_notice(game, PLACEMENT_BLOCKED_TEXT)
 }
 
 make_shape :: proc(
@@ -117,6 +125,7 @@ add_shape_for_team :: proc(
 	shape.id = game.next_shape_id
 	append(&game.shapes, shape)
 	invalidate_spatial_grid(&game.spatial_grid)
+	invalidate_shape_id_index(game)
 	log.infof(
 		"shape created id=%v type=%v team=%v x=%v y=%v",
 		shape.id,
@@ -174,6 +183,7 @@ delete_selected_shapes :: proc(game: ^Game) {
 	}
 	resize(&game.shapes, kept)
 	invalidate_spatial_grid(&game.spatial_grid)
+	invalidate_shape_id_index(game)
 	// Compaction can change indices used to recognize a double click.
 	game.has_last_click = false
 	remove_ids_from_control_groups(game, removed[:])
@@ -370,6 +380,30 @@ apply_separation :: proc(game: ^Game, dt: f32) {
 			min_dist := BASE_SIZE * 0.5 + SHAPE_DEFINITIONS[shape.shape_type].size * 0.5 + SEPARATION_GAP
 			dx := shape.pos.x - base.pos.x
 			dy := shape.pos.y - base.pos.y
+			dist_sq := dx * dx + dy * dy
+			if dist_sq >= min_dist * min_dist {
+				continue
+			}
+			if dist_sq < 1e-8 {
+				shape.pos.x += min_dist
+			} else {
+				dist := math.sqrt(dist_sq)
+				push := min_dist - dist
+				shape.pos.x += dx / dist * push
+				shape.pos.y += dy / dist * push
+			}
+		}
+	}
+
+	// Keep units outside living Tower footprints.
+	for tower in game.towers {
+		if !tower_is_alive(tower) {
+			continue
+		}
+		for &shape in game.shapes {
+			min_dist := TOWER_SIZE * 0.5 + SHAPE_DEFINITIONS[shape.shape_type].size * 0.5 + SEPARATION_GAP
+			dx := shape.pos.x - tower.pos.x
+			dy := shape.pos.y - tower.pos.y
 			dist_sq := dx * dx + dy * dy
 			if dist_sq >= min_dist * min_dist {
 				continue

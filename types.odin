@@ -35,6 +35,14 @@ CLICK_MARKER_MAX_RADIUS :: f32(18.0)
 BASE_SIZE :: f32(64)
 BASE_MAX_HP :: f32(800)
 MAX_BUILD_QUEUE :: 5
+TOWER_SIZE :: f32(36)
+TOWER_MAX_HP :: f32(280)
+TOWER_COST :: 100
+TOWER_ATTACK_DAMAGE :: f32(16)
+TOWER_ATTACK_RANGE :: f32(240)
+TOWER_ATTACK_COOLDOWN :: f32(0.75)
+TOWER_PROJECTILE_SPEED :: f32(520)
+MAX_TOWERS_PER_TEAM :: 6
 CONTROL_POINT_RADIUS :: f32(55)
 CAPTURE_RATE :: f32(0.25)
 BASE_INCOME_PER_SEC :: f32(4.0)
@@ -114,14 +122,17 @@ Command_Kind :: enum u8 {
 	Attack_Move,
 	Attack_Target,
 	Attack_Base,
+	Attack_Tower,
 	Train_Unit,
 	Set_Rally,
+	Build_Tower,
 }
 
 Target_Kind :: enum u8 {
 	None,
 	Unit,
 	Base,
+	Tower,
 }
 
 Unit_Order :: enum u8 {
@@ -148,6 +159,18 @@ Base :: struct {
 	build_timer: f32,
 	selected:    bool,
 	hit_flash:   f32,
+}
+
+Tower :: struct {
+	id:           u32,
+	team:         Team,
+	pos:          rl.Vector2,
+	hp:           f32,
+	max_hp:       f32,
+	attack_timer: f32,
+	facing:       f32,
+	hit_flash:    f32,
+	attack_flash: f32,
 }
 
 Control_Point :: struct {
@@ -252,6 +275,17 @@ Visual_Style :: enum u8 {
 	Classic,
 }
 
+Pan_Input_Kind :: enum u8 {
+	Key,
+	Mouse,
+}
+
+Pan_Binding :: struct {
+	kind:  Pan_Input_Kind,
+	key:   rl.KeyboardKey,
+	mouse: rl.MouseButton,
+}
+
 Game_Settings :: struct {
 	ai_difficulty:   AI_Difficulty,
 	game_speed:      Game_Speed,
@@ -259,6 +293,7 @@ Game_Settings :: struct {
 	hp_bar_mode:     HP_Bar_Mode,
 	color_palette:   Color_Palette,
 	visual_style:    Visual_Style,
+	pan_binding:     Pan_Binding,
 	show_grid:       bool,
 	show_perf_hud:   bool,
 }
@@ -377,19 +412,24 @@ Production_Panel_Button :: struct {
 }
 
 Production_Panel_Layout :: struct {
-	visible:    bool,
-	panel_rect: rl.Rectangle,
-	buttons:    [3]Production_Panel_Button,
-	slots:      [MAX_BUILD_QUEUE]rl.Rectangle,
-	bar_rect:   rl.Rectangle,
+	visible:        bool,
+	panel_rect:     rl.Rectangle,
+	buttons:        [3]Production_Panel_Button,
+	tower_btn_rect: rl.Rectangle,
+	slots:          [MAX_BUILD_QUEUE]rl.Rectangle,
+	bar_rect:       rl.Rectangle,
 }
 
 Camera_State :: struct {
-	pos:         rl.Vector2,
-	zoom:        f32,
-	initialized: bool,
-	panning:     bool,
-	pan_anchor:  rl.Vector2,
+	pos:                rl.Vector2,
+	zoom:               f32,
+	initialized:        bool,
+	panning:            bool,
+	pan_button:         rl.MouseButton,
+	pan_anchor:         rl.Vector2,
+	rmb_pan_pending:    bool,
+	rmb_press_screen:   rl.Vector2,
+	rmb_click_released: bool,
 }
 
 Minimap_Layout :: struct {
@@ -499,15 +539,20 @@ Game :: struct {
 	projectiles:            [dynamic]Projectile,
 	click_markers:          [dynamic]Click_Marker,
 	bases:                  [Team]Base,
+	towers:                 [dynamic]Tower,
 	resources:              [Team]f32,
 	control_points:         [dynamic]Control_Point,
 	tile_map:               Tile_Map,
 	pathfinder:             Pathfinder,
 	spatial_grid:           Spatial_Grid,
+	shape_index_by_id:      map[u32]int,
+	shape_index_valid:      bool,
+	shape_index_len:        int,
 	// Ids stay valid when delete_selected_shapes or remove_dead_shapes compacts the array.
 	groups:                 [Control_Group][dynamic]u32,
 	group_bases:            [Control_Group]bool,
 	next_shape_id:          u32,
+	next_tower_id:          u32,
 	tick:                   u64,
 	sim_accumulator:        f32,
 	last_sim_tick_ms:       f32,
@@ -521,6 +566,7 @@ Game :: struct {
 	active_level:           Level_Id,
 	settings:               Game_Settings,
 	settings_initialized:   bool,
+	rebinding_pan_key:      bool,
 	should_quit:            bool,
 	ai_think_timer:         f32,
 	ai_train_cursor:        int,
@@ -530,6 +576,7 @@ Game :: struct {
 	selection_start:        rl.Vector2,
 	selecting:              bool,
 	attack_move_targeting:  bool,
+	build_tower_mode:       bool,
 	last_click_at:          f64,
 	last_click_shape_index: int,
 	has_last_click:         bool,
@@ -539,6 +586,7 @@ Game :: struct {
 	camera:                 Camera_State,
 	minimap_dragging:       bool,
 	notice_remaining:       f32,
+	notice_text:            string,
 }
 
 init_game :: proc(game: ^Game, seed: u64 = DEFAULT_SIM_SEED) {
@@ -560,10 +608,12 @@ delete_game :: proc(game: ^Game) {
 	for team in Team {
 		delete(game.bases[team].queue)
 	}
+	delete(game.towers)
 	delete(game.control_points)
 	delete_tile_map(&game.tile_map)
 	delete_pathfinder(&game.pathfinder)
 	delete_spatial_grid(&game.spatial_grid)
+	delete(game.shape_index_by_id)
 	for group in Control_Group {
 		delete(game.groups[group])
 	}

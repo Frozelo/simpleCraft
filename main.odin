@@ -24,6 +24,7 @@ run :: proc(game: ^Game) {
 	for !rl.WindowShouldClose() && !game.should_quit {
 		frame_dt := rl.GetFrameTime()
 		if game.screen != .Playing {
+			rl.SetMouseCursor(.DEFAULT)
 			handle_menu_input(game)
 		} else {
 			update_camera_input(game, frame_dt)
@@ -79,12 +80,18 @@ collect_input :: proc(game: ^Game) {
 	}
 
 	if rl.IsKeyPressed(.ESCAPE) {
-		if game.attack_move_targeting {
+		if game.build_tower_mode {
+			game.build_tower_mode = false
+		} else if game.attack_move_targeting {
 			game.attack_move_targeting = false
 		} else {
 			toggle_pause(game)
 			return
 		}
+	}
+	if rl.IsKeyPressed(.T) && (!has_active_bases(game) || base_is_alive(game.bases[.Player])) {
+		game.attack_move_targeting = false
+		game.build_tower_mode = !game.build_tower_mode
 	}
 	if rl.IsKeyPressed(.B) && base_is_alive(game.bases[.Player]) {
 		select_player_base(game)
@@ -105,6 +112,7 @@ collect_input :: proc(game: ^Game) {
 		enqueue_selected_command(game, .Stop)
 	}
 	if rl.IsKeyPressed(.A) && has_selected_player_units(game) {
+		game.build_tower_mode = false
 		game.attack_move_targeting = true
 	}
 
@@ -117,8 +125,10 @@ collect_input :: proc(game: ^Game) {
 		}
 	}
 
-	// Left click handles minimap, Attack-Move confirmation, UI panels, or world box/click selection.
-	if rl.IsMouseButtonPressed(.LEFT) {
+	// Left click handles minimap, Tower build placement, Attack-Move confirmation, UI panels, or world selection.
+	if rl.IsMouseButtonPressed(.LEFT) && !game.camera.panning {
+		shift := rl.IsKeyDown(.LEFT_SHIFT) || rl.IsKeyDown(.RIGHT_SHIFT)
+		ctrl := rl.IsKeyDown(.LEFT_CONTROL) || rl.IsKeyDown(.RIGHT_CONTROL)
 		if minimap.visible && rl.CheckCollisionPointRec(mouse, minimap.panel_rect) {
 			target_world := minimap_point_to_world(game, minimap, mouse)
 			if game.attack_move_targeting {
@@ -129,10 +139,25 @@ collect_input :: proc(game: ^Game) {
 				focus_camera_on(game, target_world, screen_w, screen_h)
 				game.minimap_dragging = true
 			}
+		} else if game.build_tower_mode {
+			if !production_panel_click(game, mouse, screen_w, screen_h) &&
+			   !selection_panel_click(game, mouse, screen_w, screen_h, shift, ctrl) {
+				valid := can_place_tower(game, .Player, world_mouse)
+				enqueue_base_command(game, .Player, .Build_Tower, target = world_mouse)
+				if valid {
+					add_click_marker(game, world_mouse, .Move)
+					if !shift {
+						game.build_tower_mode = false
+					}
+				}
+			}
 		} else if game.attack_move_targeting {
 			enemy_idx := enemy_at(game, world_mouse, .Player)
+			tower_idx := enemy_tower_at(game, world_mouse, .Player)
 			if enemy_idx >= 0 {
 				enqueue_selected_command(game, .Attack_Target, target_id = game.shapes[enemy_idx].id)
+			} else if tower_idx >= 0 {
+				enqueue_selected_command(game, .Attack_Tower, target_id = game.towers[tower_idx].id)
 			} else if base_contains_point(game.bases[.AI], world_mouse) {
 				enqueue_selected_command(game, .Attack_Base)
 			} else {
@@ -141,8 +166,6 @@ collect_input :: proc(game: ^Game) {
 			add_click_marker(game, world_mouse, .Attack)
 			game.attack_move_targeting = false
 		} else {
-			shift := rl.IsKeyDown(.LEFT_SHIFT) || rl.IsKeyDown(.RIGHT_SHIFT)
-			ctrl := rl.IsKeyDown(.LEFT_CONTROL) || rl.IsKeyDown(.RIGHT_CONTROL)
 			if !selection_panel_click(game, mouse, screen_w, screen_h, shift, ctrl) &&
 			   !production_panel_click(game, mouse, screen_w, screen_h) {
 				game.selecting = true
@@ -157,9 +180,20 @@ collect_input :: proc(game: ^Game) {
 
 	update_control_groups(game)
 
-	if rl.IsMouseButtonPressed(.RIGHT) {
+	pan_binding := effective_settings(game).pan_binding
+	rmb_pan_enabled := pan_binding.kind == .Mouse && pan_binding.mouse == .RIGHT
+	over_minimap := minimap.visible && rl.CheckCollisionPointRec(mouse, minimap.panel_rect)
+
+	if game.build_tower_mode && rl.IsMouseButtonPressed(.RIGHT) {
+		game.build_tower_mode = false
+		return
+	}
+
+	rmb_command :=
+		(game.camera.rmb_click_released || (over_minimap && rl.IsMouseButtonPressed(.RIGHT))) if rmb_pan_enabled else rl.IsMouseButtonPressed(.RIGHT)
+	if rmb_command && !game.camera.panning {
 		game.attack_move_targeting = false
-		if minimap.visible && rl.CheckCollisionPointRec(mouse, minimap.panel_rect) {
+		if over_minimap {
 			target_world := minimap_point_to_world(game, minimap, mouse)
 			if game.bases[.Player].selected && base_is_alive(game.bases[.Player]) {
 				enqueue_base_command(game, .Player, .Set_Rally, target = target_world)
@@ -173,8 +207,12 @@ collect_input :: proc(game: ^Game) {
 			add_click_marker(game, world_mouse, .Move)
 		} else if has_selected_player_units(game) {
 			enemy_idx := enemy_at(game, world_mouse, .Player)
+			tower_idx := enemy_tower_at(game, world_mouse, .Player)
 			if enemy_idx >= 0 {
 				enqueue_selected_command(game, .Attack_Target, target_id = game.shapes[enemy_idx].id)
+				add_click_marker(game, world_mouse, .Attack)
+			} else if tower_idx >= 0 {
+				enqueue_selected_command(game, .Attack_Tower, target_id = game.towers[tower_idx].id)
 				add_click_marker(game, world_mouse, .Attack)
 			} else if base_contains_point(game.bases[.AI], world_mouse) {
 				enqueue_selected_command(game, .Attack_Base)

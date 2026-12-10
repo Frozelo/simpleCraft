@@ -263,13 +263,13 @@ find_path :: proc(
 		pf.raw_tiles[i], pf.raw_tiles[j] = pf.raw_tiles[j], pf.raw_tiles[i]
 	}
 
-	// Simplify waypoints using line-of-sight skipping while staying within MAX_PATH_WAYPOINTS.
+	// Simplify waypoints using reverse line-of-sight probing (stop at first visible furthest tile).
 	count := 0
 	anchor := start_pos
 	idx := 0
 	for idx < len(pf.raw_tiles) && count < MAX_PATH_WAYPOINTS {
 		furthest := idx
-		for probe := idx; probe < len(pf.raw_tiles); probe += 1 {
+		for probe := len(pf.raw_tiles) - 1; probe > idx; probe -= 1 {
 			pt := tile_to_world_center(
 				int(pf.raw_tiles[probe]) % m.width,
 				int(pf.raw_tiles[probe]) / m.width,
@@ -279,6 +279,7 @@ find_path :: proc(
 			}
 			if has_line_of_sight(m, anchor, pt) {
 				furthest = probe
+				break
 			}
 		}
 
